@@ -8,7 +8,11 @@ name = "ers"
 path = "src/main.rs"
 
 [dependencies]
+accounting = { path = "../../crates/accounting" }
+agent-behaviour = { path = "../../crates/agent-behaviour" }
 agent-core = { path = "../../crates/agent-core" }
 households = { path = "../../crates/households" }
 kernel = { path = "../../crates/kernel" }
+markets = { path = "../../crates/markets" }
+transactions = { path = "../../crates/transactions" }
 clap = { workspace = true }
