@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "crates/kernel",
+    "crates/agent-core",
+    "crates/agent-behaviour",
+    "crates/accounting",
+    "crates/transactions",
+    "crates/markets",
+    "crates/companies",
+    "crates/households",
+    "apps/cli",
+]
+resolver = "2"
+
+[workspace.dependencies]
+rand = { version = "0.8", features = ["small_rng"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "1"

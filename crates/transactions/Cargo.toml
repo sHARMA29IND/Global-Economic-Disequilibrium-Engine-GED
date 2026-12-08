@@ -1,0 +1,10 @@
+[package]
+name = "transactions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+accounting = { path = "../accounting" }
+kernel = { path = "../kernel" }
+thiserror = { workspace = true }
+serde = { workspace = true }

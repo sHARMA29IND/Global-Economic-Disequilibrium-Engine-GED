@@ -1,0 +1,14 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ers"
+path = "src/main.rs"
+
+[dependencies]
+agent-core = { path = "../../crates/agent-core" }
+households = { path = "../../crates/households" }
+kernel = { path = "../../crates/kernel" }
+clap = { workspace = true }

@@ -1,0 +1,9 @@
+[package]
+name = "agent-behaviour"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+agent-core = { path = "../agent-core" }
+kernel = { path = "../kernel" }
+serde = { workspace = true }

@@ -1,0 +1,7 @@
+target/
+data/raw/
+data/normalized/
+outputs/
+*.parquet
+*.db
+**/*.env
