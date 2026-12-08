@@ -7,5 +7,6 @@ edition = "2021"
 agent-core = { path = "../agent-core" }
 accounting = { path = "../accounting" }
 kernel = { path = "../kernel" }
+transactions = { path = "../transactions" }
 serde = { workspace = true }
 thiserror = { workspace = true }

@@ -1,6 +1,7 @@
 use accounting::{
-    Ledger, LedgerEntry, ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, CASH, EXPENSES_MATERIALS,
-    EXPENSES_WAGES, INVENTORY, REVENUE,
+    Ledger, LedgerEntry, ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, BANK_DEBT, BANK_LOANS_RECEIVABLE,
+    CASH, EXPENSES_CONSUMPTION, EXPENSES_INTEREST, EXPENSES_MATERIALS, EXPENSES_WAGES,
+    INTEREST_INCOME, INVENTORY, REVENUE, WAGES_PAYABLE,
 };
 use kernel::SimClock;
 use thiserror::Error;
@@ -34,6 +35,14 @@ pub struct TransactionReceipt {
     pub tick: u64,
     pub amount: i64,
     pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupplierInvoice {
+    pub buyer: u64,
+    pub supplier: u64,
+    pub amount: i64,
+    pub due_tick: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -310,6 +319,355 @@ pub fn settle_purchase_between(
     })
 }
 
+/// Settle a purchase that is consumed immediately rather than added to buyer inventory.
+pub fn settle_consumption_between(
+    tx: &Transaction,
+    buyer_ledger: &mut Ledger,
+    seller_ledger: &mut Ledger,
+    clock: &SimClock,
+    unit_cost: i64,
+) -> Result<TransactionReceipt, TxError> {
+    let Transaction::Purchase {
+        buyer,
+        seller,
+        good_id,
+        quantity,
+        unit_price,
+    } = tx
+    else {
+        return Err(TxError::InvalidParty {
+            reason: "settle_consumption_between requires Transaction::Purchase".to_string(),
+        });
+    };
+
+    validate_distinct_parties(*buyer, *seller)?;
+    if *quantity == 0 || *unit_price <= 0 || unit_cost <= 0 {
+        return Err(TxError::InvalidAmount {
+            reason: "consumption quantity, price, and unit cost must be positive".to_string(),
+        });
+    }
+    let amount =
+        (*quantity as i64)
+            .checked_mul(*unit_price)
+            .ok_or_else(|| TxError::InvalidAmount {
+                reason: "consumption amount overflow".to_string(),
+            })?;
+    let cost = (*quantity as i64)
+        .checked_mul(unit_cost)
+        .ok_or_else(|| TxError::InvalidAmount {
+            reason: "consumption cost overflow".to_string(),
+        })?;
+    let buyer_cash = buyer_ledger.balance(CASH).unwrap_or(0);
+    if buyer_cash < amount {
+        return Err(TxError::InsufficientFunds {
+            needed: amount,
+            had: buyer_cash,
+        });
+    }
+    let seller_inventory = seller_ledger.balance(INVENTORY).unwrap_or(0);
+    if seller_inventory < cost {
+        return Err(TxError::InvalidParty {
+            reason: format!(
+                "seller inventory value {seller_inventory} is below required cost {cost}"
+            ),
+        });
+    }
+
+    let tick = clock.current_tick();
+    let buyer_postings = [LedgerEntry {
+        tick,
+        debit_account: EXPENSES_CONSUMPTION.to_string(),
+        credit_account: CASH.to_string(),
+        amount,
+        description: format!("consume {}x good_{}", quantity, good_id),
+    }];
+    let seller_postings = [
+        LedgerEntry {
+            tick,
+            debit_account: CASH.to_string(),
+            credit_account: REVENUE.to_string(),
+            amount,
+            description: format!("sale {}x good_{}", quantity, good_id),
+        },
+        LedgerEntry {
+            tick,
+            debit_account: EXPENSES_MATERIALS.to_string(),
+            credit_account: INVENTORY.to_string(),
+            amount: cost,
+            description: format!("cost of goods sold {}x good_{}", quantity, good_id),
+        },
+    ];
+    post_between(
+        buyer_ledger,
+        &buyer_postings,
+        seller_ledger,
+        &seller_postings,
+    )?;
+
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: format!("Consumption {}x good_{}", quantity, good_id),
+    })
+}
+
+/// Record material expense and matching supplier receivable/payable without moving cash.
+pub fn issue_supplier_invoice_between(
+    invoice: SupplierInvoice,
+    buyer_ledger: &mut Ledger,
+    supplier_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    validate_distinct_parties(invoice.buyer, invoice.supplier)?;
+    validate_positive_amount(invoice.amount)?;
+    let tick = clock.current_tick();
+    if invoice.due_tick < tick {
+        return Err(TxError::InvalidAmount {
+            reason: "supplier invoice due tick cannot precede its issue tick".to_string(),
+        });
+    }
+
+    let buyer_postings = [LedgerEntry {
+        tick,
+        debit_account: EXPENSES_MATERIALS.to_string(),
+        credit_account: ACCOUNTS_PAYABLE.to_string(),
+        amount: invoice.amount,
+        description: "materials purchased on supplier credit".to_string(),
+    }];
+    let supplier_postings = [LedgerEntry {
+        tick,
+        debit_account: ACCOUNTS_RECEIVABLE.to_string(),
+        credit_account: REVENUE.to_string(),
+        amount: invoice.amount,
+        description: "materials invoiced to buyer".to_string(),
+    }];
+    post_between(
+        buyer_ledger,
+        &buyer_postings,
+        supplier_ledger,
+        &supplier_postings,
+    )?;
+
+    Ok(TransactionReceipt {
+        tick,
+        amount: invoice.amount,
+        description: format!("Supplier invoice due at tick {}", invoice.due_tick),
+    })
+}
+
+/// Settle a cash sale between a customer cohort and a producer with no inventory posting.
+pub fn settle_customer_sale_between(
+    tx: &Transaction,
+    customer_ledger: &mut Ledger,
+    company_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    let Transaction::Purchase {
+        buyer,
+        seller,
+        good_id,
+        quantity,
+        unit_price,
+    } = tx
+    else {
+        return Err(TxError::InvalidParty {
+            reason: "settle_customer_sale_between requires Transaction::Purchase".to_string(),
+        });
+    };
+
+    validate_distinct_parties(*buyer, *seller)?;
+    if *quantity == 0 || *unit_price <= 0 {
+        return Err(TxError::InvalidAmount {
+            reason: "sale quantity and unit price must be positive".to_string(),
+        });
+    }
+    let amount = i64::from(*quantity)
+        .checked_mul(*unit_price)
+        .ok_or_else(|| TxError::InvalidAmount {
+            reason: "sale amount overflow".to_string(),
+        })?;
+    let customer_cash = customer_ledger.balance(CASH).unwrap_or(0);
+    if customer_cash < amount {
+        return Err(TxError::InsufficientFunds {
+            needed: amount,
+            had: customer_cash,
+        });
+    }
+
+    let tick = clock.current_tick();
+    let customer_postings = [LedgerEntry {
+        tick,
+        debit_account: EXPENSES_CONSUMPTION.to_string(),
+        credit_account: CASH.to_string(),
+        amount,
+        description: format!("purchase {}x good_{}", quantity, good_id),
+    }];
+    let company_postings = [LedgerEntry {
+        tick,
+        debit_account: CASH.to_string(),
+        credit_account: REVENUE.to_string(),
+        amount,
+        description: format!("sale {}x good_{}", quantity, good_id),
+    }];
+    post_between(
+        customer_ledger,
+        &customer_postings,
+        company_ledger,
+        &company_postings,
+    )?;
+
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: format!("Sale {}x good_{}", quantity, good_id),
+    })
+}
+
+/// Draw working capital from a bank, increasing borrower cash and both debt/loan balances.
+pub fn draw_bank_credit_between(
+    bank_id: u64,
+    borrower_id: u64,
+    amount: i64,
+    bank_ledger: &mut Ledger,
+    borrower_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    validate_distinct_parties(bank_id, borrower_id)?;
+    validate_positive_amount(amount)?;
+    let bank_cash = bank_ledger.balance(CASH).unwrap_or(0);
+    if bank_cash < amount {
+        return Err(TxError::InsufficientFunds {
+            needed: amount,
+            had: bank_cash,
+        });
+    }
+    let tick = clock.current_tick();
+    let bank_postings = [LedgerEntry {
+        tick,
+        debit_account: BANK_LOANS_RECEIVABLE.to_string(),
+        credit_account: CASH.to_string(),
+        amount,
+        description: "working-capital credit drawn".to_string(),
+    }];
+    let borrower_postings = [LedgerEntry {
+        tick,
+        debit_account: CASH.to_string(),
+        credit_account: BANK_DEBT.to_string(),
+        amount,
+        description: "working-capital loan received".to_string(),
+    }];
+    post_between(
+        bank_ledger,
+        &bank_postings,
+        borrower_ledger,
+        &borrower_postings,
+    )?;
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: "Bank credit draw".to_string(),
+    })
+}
+
+/// Repay working-capital principal from borrower cash to the lending bank.
+pub fn repay_bank_credit_between(
+    bank_id: u64,
+    borrower_id: u64,
+    amount: i64,
+    bank_ledger: &mut Ledger,
+    borrower_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    validate_distinct_parties(bank_id, borrower_id)?;
+    validate_positive_amount(amount)?;
+    let borrower_cash = borrower_ledger.balance(CASH).unwrap_or(0);
+    let debt = borrower_ledger.balance(BANK_DEBT).unwrap_or(0);
+    if borrower_cash < amount {
+        return Err(TxError::InsufficientFunds {
+            needed: amount,
+            had: borrower_cash,
+        });
+    }
+    if debt > -amount {
+        return Err(TxError::InvalidAmount {
+            reason: "repayment exceeds outstanding bank debt".to_string(),
+        });
+    }
+    let receivable = bank_ledger.balance(BANK_LOANS_RECEIVABLE).unwrap_or(0);
+    if receivable < amount {
+        return Err(TxError::InsufficientReceivable {
+            requested: amount,
+            receivable,
+        });
+    }
+
+    let tick = clock.current_tick();
+    let bank_postings = [LedgerEntry {
+        tick,
+        debit_account: CASH.to_string(),
+        credit_account: BANK_LOANS_RECEIVABLE.to_string(),
+        amount,
+        description: "working-capital principal repaid".to_string(),
+    }];
+    let borrower_postings = [LedgerEntry {
+        tick,
+        debit_account: BANK_DEBT.to_string(),
+        credit_account: CASH.to_string(),
+        amount,
+        description: "working-capital principal repayment".to_string(),
+    }];
+    post_between(
+        bank_ledger,
+        &bank_postings,
+        borrower_ledger,
+        &borrower_postings,
+    )?;
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: "Bank credit repayment".to_string(),
+    })
+}
+
+/// Accrue interest as a new bank claim and borrower expense without cash settlement.
+pub fn accrue_bank_interest_between(
+    bank_id: u64,
+    borrower_id: u64,
+    amount: i64,
+    bank_ledger: &mut Ledger,
+    borrower_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    validate_distinct_parties(bank_id, borrower_id)?;
+    validate_positive_amount(amount)?;
+    let tick = clock.current_tick();
+    let bank_postings = [LedgerEntry {
+        tick,
+        debit_account: BANK_LOANS_RECEIVABLE.to_string(),
+        credit_account: INTEREST_INCOME.to_string(),
+        amount,
+        description: "interest accrued on working-capital credit".to_string(),
+    }];
+    let borrower_postings = [LedgerEntry {
+        tick,
+        debit_account: EXPENSES_INTEREST.to_string(),
+        credit_account: BANK_DEBT.to_string(),
+        amount,
+        description: "interest accrued on working-capital credit".to_string(),
+    }];
+    post_between(
+        bank_ledger,
+        &bank_postings,
+        borrower_ledger,
+        &borrower_postings,
+    )?;
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: "Bank interest accrued".to_string(),
+    })
+}
+
 /// Settle payroll across employer and employee ledgers.
 pub fn settle_payroll_between(
     tx: &Transaction,
@@ -364,6 +722,45 @@ pub fn settle_payroll_between(
         tick,
         amount: *amount,
         description: "Payroll".to_string(),
+    })
+}
+
+/// Record earned but unpaid wages as an employer liability and employee receivable.
+pub fn accrue_unpaid_payroll_between(
+    employer: u64,
+    employee: u64,
+    amount: i64,
+    employer_ledger: &mut Ledger,
+    employee_ledger: &mut Ledger,
+    clock: &SimClock,
+) -> Result<TransactionReceipt, TxError> {
+    validate_distinct_parties(employer, employee)?;
+    validate_positive_amount(amount)?;
+    let tick = clock.current_tick();
+    let employer_postings = [LedgerEntry {
+        tick,
+        debit_account: EXPENSES_WAGES.to_string(),
+        credit_account: WAGES_PAYABLE.to_string(),
+        amount,
+        description: "wages accrued but unpaid".to_string(),
+    }];
+    let employee_postings = [LedgerEntry {
+        tick,
+        debit_account: ACCOUNTS_RECEIVABLE.to_string(),
+        credit_account: REVENUE.to_string(),
+        amount,
+        description: "wages earned but unpaid".to_string(),
+    }];
+    post_between(
+        employer_ledger,
+        &employer_postings,
+        employee_ledger,
+        &employee_postings,
+    )?;
+    Ok(TransactionReceipt {
+        tick,
+        amount,
+        description: "Unpaid wages accrued".to_string(),
     })
 }
 
@@ -645,6 +1042,106 @@ mod tests {
     }
 
     #[test]
+    fn bilateral_consumption_expenses_buyer_and_reduces_seller_inventory() {
+        let mut buyer = setup_ledger_with_cash(1_000);
+        let mut seller = setup_ledger_with_inventory(80);
+        let clock = SimClock::new(TimeResolution::Monthly);
+        let tx = Transaction::Purchase {
+            buyer: 1,
+            seller: 2,
+            good_id: 7,
+            quantity: 2,
+            unit_price: 100,
+        };
+
+        settle_consumption_between(&tx, &mut buyer, &mut seller, &clock, 40).unwrap();
+
+        assert_eq!(buyer.balance(CASH), Some(800));
+        assert_eq!(buyer.balance(EXPENSES_CONSUMPTION), Some(200));
+        assert_eq!(buyer.balance(INVENTORY), Some(0));
+        assert_eq!(seller.balance(CASH), Some(200));
+        assert_eq!(seller.balance(REVENUE), Some(-200));
+        assert_eq!(seller.balance(INVENTORY), Some(0));
+        assert_eq!(seller.balance(EXPENSES_MATERIALS), Some(80));
+        assert!(buyer.check_invariant().is_ok());
+        assert!(seller.check_invariant().is_ok());
+    }
+
+    #[test]
+    fn supplier_invoice_records_expense_and_matching_receivable_without_cash_movement() {
+        let mut buyer = setup_ledger_with_cash(1_000);
+        let mut supplier = Ledger::new();
+        let clock = SimClock::new(TimeResolution::Monthly);
+
+        issue_supplier_invoice_between(
+            SupplierInvoice {
+                buyer: 1,
+                supplier: 2,
+                amount: 300,
+                due_tick: 2,
+            },
+            &mut buyer,
+            &mut supplier,
+            &clock,
+        )
+        .unwrap();
+
+        assert_eq!(buyer.balance(CASH), Some(1_000));
+        assert_eq!(buyer.balance(ACCOUNTS_PAYABLE), Some(-300));
+        assert_eq!(buyer.balance(EXPENSES_MATERIALS), Some(300));
+        assert_eq!(supplier.balance(ACCOUNTS_RECEIVABLE), Some(300));
+        assert_eq!(supplier.balance(REVENUE), Some(-300));
+        assert!(buyer.check_invariant().is_ok());
+        assert!(supplier.check_invariant().is_ok());
+    }
+
+    #[test]
+    fn customer_sale_transfers_cash_and_records_consumption_and_revenue() {
+        let mut customer = setup_ledger_with_cash(1_000);
+        let mut company = Ledger::new();
+        let clock = SimClock::new(TimeResolution::Monthly);
+        let tx = Transaction::Purchase {
+            buyer: 1,
+            seller: 2,
+            good_id: 7,
+            quantity: 2,
+            unit_price: 100,
+        };
+
+        settle_customer_sale_between(&tx, &mut customer, &mut company, &clock).unwrap();
+
+        assert_eq!(customer.balance(CASH), Some(800));
+        assert_eq!(customer.balance(EXPENSES_CONSUMPTION), Some(200));
+        assert_eq!(company.balance(CASH), Some(200));
+        assert_eq!(company.balance(REVENUE), Some(-200));
+        assert!(customer.check_invariant().is_ok());
+        assert!(company.check_invariant().is_ok());
+    }
+
+    #[test]
+    fn bank_credit_and_interest_preserve_counterparty_ledgers() {
+        let mut bank = setup_ledger_with_cash(5_000);
+        let mut borrower = setup_ledger_with_cash(1_000);
+        let clock = SimClock::new(TimeResolution::Monthly);
+
+        draw_bank_credit_between(2, 1, 500, &mut bank, &mut borrower, &clock).unwrap();
+        accrue_bank_interest_between(2, 1, 50, &mut bank, &mut borrower, &clock).unwrap();
+        repay_bank_credit_between(2, 1, 550, &mut bank, &mut borrower, &clock).unwrap();
+
+        assert_eq!(bank.balance(CASH), Some(5_050));
+        assert_eq!(bank.balance(BANK_LOANS_RECEIVABLE), Some(0));
+        assert_eq!(borrower.balance(CASH), Some(950));
+        assert_eq!(borrower.balance(BANK_DEBT), Some(0));
+        assert_eq!(borrower.balance(EXPENSES_INTEREST), Some(50));
+        assert!(bank.check_invariant().is_ok());
+        assert!(borrower.check_invariant().is_ok());
+        assert_eq!(
+            bank.balance(CASH).unwrap() + borrower.balance(CASH).unwrap(),
+            6_000
+        );
+    }
+
+    #[test]
     fn failed_bilateral_purchase_leaves_buyer_unchanged() {
         let mut buyer = setup_ledger_with_cash(1_000);
         let mut seller = setup_ledger_with_inventory(20);
@@ -681,6 +1178,22 @@ mod tests {
 
         assert_eq!(employer.balance(CASH), Some(4_000));
         assert_eq!(employee.balance(CASH), Some(1_000));
+        assert!(employer.check_invariant().is_ok());
+        assert!(employee.check_invariant().is_ok());
+    }
+
+    #[test]
+    fn unpaid_payroll_records_employer_liability_and_employee_receivable() {
+        let mut employer = Ledger::new();
+        let mut employee = Ledger::new();
+        let clock = SimClock::new(TimeResolution::Monthly);
+
+        accrue_unpaid_payroll_between(1, 2, 400, &mut employer, &mut employee, &clock).unwrap();
+
+        assert_eq!(employer.balance(EXPENSES_WAGES), Some(400));
+        assert_eq!(employer.balance(WAGES_PAYABLE), Some(-400));
+        assert_eq!(employee.balance(ACCOUNTS_RECEIVABLE), Some(400));
+        assert_eq!(employee.balance(REVENUE), Some(-400));
         assert!(employer.check_invariant().is_ok());
         assert!(employee.check_invariant().is_ok());
     }

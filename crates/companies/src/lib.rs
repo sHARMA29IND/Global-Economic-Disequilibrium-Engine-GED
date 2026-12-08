@@ -6,6 +6,12 @@ use agent_core::CompanyAgent;
 use kernel::SimRng;
 use thiserror::Error;
 
+mod operating;
+pub use operating::{
+    simulate_operating_company, CompanyMonth, OperatingCompanyConfig, OperatingCompanyReport,
+    OperatingError,
+};
+
 #[derive(Debug, Error)]
 pub enum CompanyError {
     #[error("Invalid company scenario: {reason}")]
@@ -197,6 +203,69 @@ pub struct DecisionComparison {
     pub insolvency_rate_delta: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrapCategory {
+    Pricing,
+    Liquidity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrapSeverity {
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrapPathPoint {
+    pub month: u32,
+    pub available_cash: i64,
+    pub outstanding_payables: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MitigationTest {
+    pub action: String,
+    pub prevents_failure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrapFinding {
+    pub id: String,
+    pub category: TrapCategory,
+    pub severity: TrapSeverity,
+    pub demand_drop_percent: f64,
+    pub cost_inflation_percent: f64,
+    pub price_change_percent: f64,
+    pub failure_month: u32,
+    pub minimum_cash: i64,
+    pub peak_payables: i64,
+    pub baseline_failure_month: Option<u32>,
+    pub mitigations: Vec<MitigationTest>,
+    pub causal_path: Vec<TrapPathPoint>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrapDiscoveryReport {
+    pub months: u32,
+    pub grid_points_per_axis: u32,
+    pub scenarios_tested: u64,
+    pub failure_scenarios: u64,
+    pub findings: Vec<TrapFinding>,
+    pub more_findings_available: bool,
+}
+
+struct StressScenario {
+    demand_drop_percent: f64,
+    cost_inflation_percent: f64,
+}
+
+struct StressOutcome {
+    failure_month: Option<u32>,
+    minimum_cash: i64,
+    peak_payables: i64,
+    causal_path: Vec<TrapPathPoint>,
+}
+
 #[derive(Default)]
 struct OutcomeAccumulator {
     revenue: i128,
@@ -293,6 +362,156 @@ pub fn compare_price_decision(
     })
 }
 
+pub fn discover_company_traps(
+    agent: &CompanyAgent,
+    months: u32,
+    grid_points: u32,
+    max_demand_drop_percent: f64,
+    max_cost_inflation_percent: f64,
+    price_change_percent: f64,
+    demand_elasticity: f64,
+) -> Result<TrapDiscoveryReport, CompanyError> {
+    validate_company(agent)?;
+    validate_decision(1.0, 0.0, price_change_percent, demand_elasticity)?;
+    if months == 0
+        || months > 1_200
+        || !(2..=101).contains(&grid_points)
+        || !max_demand_drop_percent.is_finite()
+        || !(0.0..=100.0).contains(&max_demand_drop_percent)
+        || !max_cost_inflation_percent.is_finite()
+        || !(0.0..=500.0).contains(&max_cost_inflation_percent)
+    {
+        return Err(CompanyError::InvalidScenario {
+            reason: "trap-search horizon or grid parameters are outside supported ranges"
+                .to_string(),
+        });
+    }
+    let work = u64::from(grid_points)
+        .checked_mul(u64::from(grid_points))
+        .and_then(|points| points.checked_mul(u64::from(months)))
+        .ok_or(CompanyError::ArithmeticOverflow)?;
+    if work > 2_000_000 {
+        return Err(CompanyError::InvalidScenario {
+            reason: "trap-search grid is too large; reduce months or grid points".to_string(),
+        });
+    }
+
+    let divisor = f64::from(grid_points - 1);
+    let mut scenarios = Vec::with_capacity((grid_points * grid_points) as usize);
+    for demand_step in 0..grid_points {
+        let demand_drop_percent = max_demand_drop_percent * f64::from(demand_step) / divisor;
+        for inflation_step in 0..grid_points {
+            let cost_inflation_percent =
+                max_cost_inflation_percent * f64::from(inflation_step) / divisor;
+            scenarios.push(StressScenario {
+                demand_drop_percent,
+                cost_inflation_percent,
+            });
+        }
+    }
+    scenarios.sort_by(|left, right| {
+        let left_score = left.demand_drop_percent + left.cost_inflation_percent;
+        let right_score = right.demand_drop_percent + right.cost_inflation_percent;
+        left_score
+            .total_cmp(&right_score)
+            .then_with(|| {
+                left.demand_drop_percent
+                    .total_cmp(&right.demand_drop_percent)
+            })
+            .then_with(|| {
+                left.cost_inflation_percent
+                    .total_cmp(&right.cost_inflation_percent)
+            })
+    });
+
+    const MAX_REPORTED_FINDINGS: usize = 5;
+    let mut findings = Vec::new();
+    let mut failure_scenarios = 0_u64;
+    for scenario in &scenarios {
+        let demand_signal = 1.0 - scenario.demand_drop_percent / 100.0;
+        let inflation = scenario.cost_inflation_percent / 100.0;
+        let outcome = run_stress_scenario(
+            agent,
+            months,
+            demand_signal,
+            inflation,
+            price_change_percent,
+            demand_elasticity,
+        )?;
+        let Some(failure_month) = outcome.failure_month else {
+            continue;
+        };
+        failure_scenarios += 1;
+        if findings.len() >= MAX_REPORTED_FINDINGS {
+            continue;
+        }
+
+        let baseline = run_stress_scenario(
+            agent,
+            months,
+            demand_signal,
+            inflation,
+            0.0,
+            demand_elasticity,
+        )?;
+        let mut lower_fixed_costs = agent.clone();
+        lower_fixed_costs.monthly_fixed_cost =
+            (agent.monthly_fixed_cost as f64 * 0.8).round() as i64;
+        let lower_cost_outcome = run_stress_scenario(
+            &lower_fixed_costs,
+            months,
+            demand_signal,
+            inflation,
+            price_change_percent,
+            demand_elasticity,
+        )?;
+
+        let category = if price_change_percent != 0.0 && baseline.failure_month.is_none() {
+            TrapCategory::Pricing
+        } else {
+            TrapCategory::Liquidity
+        };
+        let severity = if outcome.peak_payables > agent.credit_limit {
+            TrapSeverity::Critical
+        } else {
+            TrapSeverity::High
+        };
+        let finding_number = failure_scenarios;
+        findings.push(TrapFinding {
+            id: format!("ERS-T-{finding_number:05}"),
+            category,
+            severity,
+            demand_drop_percent: scenario.demand_drop_percent,
+            cost_inflation_percent: scenario.cost_inflation_percent,
+            price_change_percent,
+            failure_month,
+            minimum_cash: outcome.minimum_cash,
+            peak_payables: outcome.peak_payables,
+            baseline_failure_month: baseline.failure_month,
+            mitigations: vec![
+                MitigationTest {
+                    action: "Revert to baseline price".to_string(),
+                    prevents_failure: baseline.failure_month.is_none(),
+                },
+                MitigationTest {
+                    action: "Reduce fixed costs by 20%".to_string(),
+                    prevents_failure: lower_cost_outcome.failure_month.is_none(),
+                },
+            ],
+            causal_path: outcome.causal_path,
+        });
+    }
+
+    Ok(TrapDiscoveryReport {
+        months,
+        grid_points_per_axis: grid_points,
+        scenarios_tested: scenarios.len() as u64,
+        failure_scenarios,
+        more_findings_available: failure_scenarios > findings.len() as u64,
+        findings,
+    })
+}
+
 fn simulate_run(
     agent: &CompanyAgent,
     months: u32,
@@ -316,6 +535,51 @@ fn simulate_run(
         insolvent |= state.is_insolvent();
     }
     Ok((state, insolvent))
+}
+
+fn run_stress_scenario(
+    agent: &CompanyAgent,
+    months: u32,
+    demand_signal: f64,
+    inflation: f64,
+    price_change_percent: f64,
+    demand_elasticity: f64,
+) -> Result<StressOutcome, CompanyError> {
+    let mut state = CompanyState::new(agent.clone())?;
+    let mut minimum_cash = agent.cash;
+    let mut peak_payables = agent.credit_used;
+    let mut causal_path = Vec::new();
+
+    for month in 1..=months {
+        state.step_month_with_price_decision(
+            demand_signal,
+            inflation,
+            price_change_percent,
+            demand_elasticity,
+            u64::from(month),
+        )?;
+        minimum_cash = minimum_cash.min(state.agent.cash);
+        peak_payables = peak_payables.max(state.agent.credit_used);
+        causal_path.push(TrapPathPoint {
+            month,
+            available_cash: state.agent.cash,
+            outstanding_payables: state.agent.credit_used,
+        });
+        if state.is_insolvent() {
+            return Ok(StressOutcome {
+                failure_month: Some(month),
+                minimum_cash,
+                peak_payables,
+                causal_path,
+            });
+        }
+    }
+    Ok(StressOutcome {
+        failure_month: None,
+        minimum_cash,
+        peak_payables,
+        causal_path,
+    })
 }
 
 fn add_expense_postings(
@@ -450,5 +714,24 @@ mod tests {
     fn invalid_price_decision_is_rejected() {
         let agent = CompanyAgent::new(1, 1, 1, 100_000, 20_000);
         assert!(compare_price_decision(&agent, 12, 10, 42, 101.0, 1.0, 0.02).is_err());
+    }
+
+    #[test]
+    fn trap_search_finds_pricing_failure_and_tests_mitigations() {
+        let agent = CompanyAgent::new(1, 1, 1, 100_000, 20_000);
+        let report = discover_company_traps(&agent, 18, 2, 100.0, 0.0, 50.0, 5.0).unwrap();
+        let trap = report.findings.first().unwrap();
+
+        assert_eq!(report.scenarios_tested, 4);
+        assert!(report.failure_scenarios > 0);
+        assert_eq!(trap.category, TrapCategory::Pricing);
+        assert_eq!(trap.demand_drop_percent, 0.0);
+        assert_eq!(trap.cost_inflation_percent, 0.0);
+        assert!(trap.baseline_failure_month.is_none());
+        assert!(trap
+            .mitigations
+            .iter()
+            .any(|mitigation| mitigation.prevents_failure));
+        assert_eq!(trap.causal_path.last().unwrap().month, trap.failure_month);
     }
 }

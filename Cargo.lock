@@ -132,6 +132,7 @@ dependencies = [
  "clap",
  "companies",
  "households",
+ "industry",
  "kernel",
  "markets",
  "transactions",
@@ -152,6 +153,7 @@ dependencies = [
  "kernel",
  "serde",
  "thiserror",
+ "transactions",
 ]
 
 [[package]]
@@ -178,6 +180,17 @@ dependencies = [
  "agent-core",
  "kernel",
  "serde",
+]
+
+[[package]]
+name = "industry"
+version = "0.1.0"
+dependencies = [
+ "accounting",
+ "kernel",
+ "markets",
+ "thiserror",
+ "transactions",
 ]
 
 [[package]]

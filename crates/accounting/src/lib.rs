@@ -10,6 +10,12 @@ pub const EQUITY: &str = "EQUITY";
 pub const REVENUE: &str = "REVENUE";
 pub const EXPENSES_WAGES: &str = "EXPENSES_WAGES";
 pub const EXPENSES_MATERIALS: &str = "EXPENSES_MATERIALS";
+pub const EXPENSES_CONSUMPTION: &str = "EXPENSES_CONSUMPTION";
+pub const BANK_DEBT: &str = "BANK_DEBT";
+pub const BANK_LOANS_RECEIVABLE: &str = "BANK_LOANS_RECEIVABLE";
+pub const EXPENSES_INTEREST: &str = "EXPENSES_INTEREST";
+pub const INTEREST_INCOME: &str = "INTEREST_INCOME";
+pub const WAGES_PAYABLE: &str = "WAGES_PAYABLE";
 
 #[derive(Debug, Error)]
 pub enum AccountingError {

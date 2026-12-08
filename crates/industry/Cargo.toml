@@ -1,0 +1,11 @@
+[package]
+name = "industry"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+accounting = { path = "../accounting" }
+kernel = { path = "../kernel" }
+markets = { path = "../markets" }
+transactions = { path = "../transactions" }
+thiserror = { workspace = true }

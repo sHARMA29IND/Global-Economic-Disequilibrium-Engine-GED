@@ -1,6 +1,90 @@
 use agent_core::HouseholdAgent;
 use kernel::SimRng;
 
+const INDIA_HCES_VALIDATION_TOLERANCE_PP: f64 = 3.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IndiaHcesSectorValidation {
+    pub sector: &'static str,
+    pub calibration_mean_mpce: f64,
+    pub calibration_median_mpce: f64,
+    pub validation_mean_mpce: f64,
+    pub observed_below_mean_percent: f64,
+    pub predicted_below_mean_percent: f64,
+    pub absolute_error_percentage_points: f64,
+    pub passes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IndiaHcesValidationReport {
+    pub validation_year: u16,
+    pub tolerance_percentage_points: f64,
+    pub rural: IndiaHcesSectorValidation,
+    pub urban: IndiaHcesSectorValidation,
+}
+
+impl IndiaHcesValidationReport {
+    pub fn passes(self) -> bool {
+        self.rural.passes && self.urban.passes
+    }
+}
+
+/// Fit distribution shape on HCES 2022-23 and validate on the 2023-24 holdout.
+///
+/// Published inputs are from the MoSPI HCES reports:
+/// https://www.mospi.gov.in/sites/default/files/publication_reports/Report_591_HCES_2022-23New.pdf
+/// https://www.mospi.gov.in/sites/default/files/publication_reports/Final_Report_HCES_2023-24L.pdf
+pub fn validate_india_hces_2023_24() -> IndiaHcesValidationReport {
+    let rural = validate_hces_sector("Rural", 3_773.0, 3_268.0, 4_122.0, 61.3);
+    let urban = validate_hces_sector("Urban", 6_459.0, 5_286.0, 6_996.0, 62.9);
+    IndiaHcesValidationReport {
+        validation_year: 2023,
+        tolerance_percentage_points: INDIA_HCES_VALIDATION_TOLERANCE_PP,
+        rural,
+        urban,
+    }
+}
+
+fn validate_hces_sector(
+    sector: &'static str,
+    calibration_mean: f64,
+    calibration_median: f64,
+    validation_mean: f64,
+    observed_below_mean_percent: f64,
+) -> IndiaHcesSectorValidation {
+    let sigma = (2.0 * (calibration_mean / calibration_median).ln()).sqrt();
+    let predicted_below_mean_percent = standard_normal_cdf(sigma / 2.0) * 100.0;
+    let absolute_error_percentage_points =
+        (predicted_below_mean_percent - observed_below_mean_percent).abs();
+    IndiaHcesSectorValidation {
+        sector,
+        calibration_mean_mpce: calibration_mean,
+        calibration_median_mpce: calibration_median,
+        validation_mean_mpce: validation_mean,
+        observed_below_mean_percent,
+        predicted_below_mean_percent,
+        absolute_error_percentage_points,
+        passes: absolute_error_percentage_points <= INDIA_HCES_VALIDATION_TOLERANCE_PP,
+    }
+}
+
+fn standard_normal_cdf(value: f64) -> f64 {
+    let absolute_value = value.abs();
+    let t = 1.0 / (1.0 + 0.231_641_9 * absolute_value);
+    let density =
+        (-absolute_value * absolute_value / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt();
+    let tail = density
+        * t
+        * (0.319_381_530
+            + t * (-0.356_563_782
+                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
+    if value >= 0.0 {
+        1.0 - tail
+    } else {
+        tail
+    }
+}
+
 pub struct HouseholdState {
     pub agent: HouseholdAgent,
 }
@@ -47,7 +131,10 @@ mod tests {
         h.step_month(1.5, 0.0, &mut rng);
         // expenses = 3000 * 1.5 = 4500, net = 5000 - 4500 = +500
         let expected_cash = initial_cash + 500;
-        assert_eq!(h.agent.cash, expected_cash, "price shock should reduce net savings");
+        assert_eq!(
+            h.agent.cash, expected_cash,
+            "price shock should reduce net savings"
+        );
     }
 
     #[test]
@@ -59,6 +146,19 @@ mod tests {
         // expenses = 3000 * 1.0 * (1 + 0.5 * 0.5) = 3000 * 1.25 = 3750
         h.step_month(1.0, 0.5, &mut rng);
         let expected_cash = initial_cash + 5000 - 3750;
-        assert_eq!(h.agent.cash, expected_cash, "employment shock should increase expenses");
+        assert_eq!(
+            h.agent.cash, expected_cash,
+            "employment shock should increase expenses"
+        );
+    }
+
+    #[test]
+    fn india_hces_distribution_passes_2023_24_holdout() {
+        let report = validate_india_hces_2023_24();
+
+        assert_eq!(report.validation_year, 2023);
+        assert!(report.passes());
+        assert!(report.rural.absolute_error_percentage_points < 1.0);
+        assert!(report.urban.absolute_error_percentage_points < 1.0);
     }
 }

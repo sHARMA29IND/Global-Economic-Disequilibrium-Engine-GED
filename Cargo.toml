@@ -8,6 +8,7 @@ members = [
     "crates/markets",
     "crates/companies",
     "crates/households",
+    "crates/industry",
     "apps/cli",
 ]
 resolver = "2"

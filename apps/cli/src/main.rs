@@ -5,8 +5,12 @@ use accounting::{
 use agent_behaviour::decide_purchase;
 use agent_core::{AgentPool, CompanyAgent, HouseholdAgent};
 use clap::{Parser, Subcommand};
-use companies::{compare_price_decision, DecisionComparison};
-use households::HouseholdState;
+use companies::{
+    compare_price_decision, discover_company_traps, simulate_operating_company, DecisionComparison,
+    OperatingCompanyConfig, OperatingCompanyReport, TrapDiscoveryReport,
+};
+use households::{validate_india_hces_2023_24, HouseholdState, IndiaHcesValidationReport};
+use industry::{simulate as simulate_industry, SimulationConfig as IndustryConfig};
 use kernel::{SimClock, SimRng, TimeResolution};
 use markets::{Bid, GoodsMarket, Offer};
 use std::error::Error;
@@ -53,6 +57,26 @@ enum Commands {
         #[arg(long, default_value_t = 0.02)]
         inflation: f64,
     },
+    /// Simulate a capacity-constrained company and its financial counterparties
+    Company {
+        #[command(subcommand)]
+        sub: CompanyCommands,
+    },
+    /// Search stress scenarios for company failure conditions
+    Traps {
+        #[command(subcommand)]
+        sub: TrapCommands,
+    },
+    /// Validate a model against published Indian economic statistics
+    Validate {
+        #[command(subcommand)]
+        sub: ValidationCommands,
+    },
+    /// Simulate an India staple-food market
+    Industry {
+        #[command(subcommand)]
+        sub: IndustryCommands,
+    },
     /// Benchmark agent throughput
     Benchmark {
         #[arg(long, default_value_t = 100_000)]
@@ -67,6 +91,76 @@ enum WorldCommands {
         agents: u64,
         #[arg(long, default_value_t = 42)]
         seed: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum TrapCommands {
+    Discover {
+        #[arg(long, default_value_t = 36)]
+        months: u32,
+        #[arg(long, default_value_t = 11)]
+        grid_points: u32,
+        #[arg(long, default_value_t = 100.0)]
+        max_demand_drop_percent: f64,
+        #[arg(long, default_value_t = 100.0)]
+        max_cost_inflation_percent: f64,
+        #[arg(long, default_value_t = 10.0)]
+        price_change_percent: f64,
+        #[arg(long, default_value_t = 1.0)]
+        demand_elasticity: f64,
+    },
+}
+
+#[derive(Subcommand)]
+enum CompanyCommands {
+    /// Run a multi-year operating-company scenario
+    Simulate {
+        #[arg(long, default_value_t = 36)]
+        months: u32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 100_000)]
+        opening_cash: i64,
+        #[arg(long, default_value_t = 75_000)]
+        credit_limit: i64,
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        price_change_percent: f64,
+        #[arg(long, default_value_t = 1)]
+        supplier_payment_delay_months: u32,
+        #[arg(long)]
+        demand_shock_start_month: Option<u32>,
+        #[arg(long, default_value_t = -30.0, allow_negative_numbers = true)]
+        demand_shock_percent: f64,
+        #[arg(long)]
+        supplier_cost_shock_start_month: Option<u32>,
+        #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
+        supplier_cost_shock_percent: f64,
+    },
+}
+
+#[derive(Subcommand)]
+enum ValidationCommands {
+    /// Validate the India MPCE distribution against MoSPI HCES
+    IndiaHces,
+}
+
+#[derive(Subcommand)]
+enum IndustryCommands {
+    /// Run a public-data-calibrated rural/urban rice and wheat model
+    IndiaStaples {
+        #[arg(long, default_value_t = 12)]
+        months: u32,
+        #[arg(long, default_value_t = 10_000)]
+        people_per_segment: u32,
+        #[arg(long, default_value_t = 5)]
+        firms_per_market: u32,
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        supply_shock_percent: f64,
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        demand_shock_percent: f64,
+        #[arg(long, default_value_t = 1.0)]
+        price_elasticity: f64,
     },
 }
 
@@ -103,6 +197,87 @@ fn main() -> Result<(), Box<dyn Error>> {
             )?;
             print_comparison(&report);
         }
+        Commands::Company { sub } => match sub {
+            CompanyCommands::Simulate {
+                months,
+                seed,
+                opening_cash,
+                credit_limit,
+                price_change_percent,
+                supplier_payment_delay_months,
+                demand_shock_start_month,
+                demand_shock_percent,
+                supplier_cost_shock_start_month,
+                supplier_cost_shock_percent,
+            } => {
+                let report = simulate_operating_company(OperatingCompanyConfig {
+                    months,
+                    seed,
+                    opening_cash_rupees: opening_cash,
+                    bank_credit_limit_rupees: credit_limit,
+                    price_change_percent,
+                    supplier_payment_delay_months,
+                    demand_shock_start_month,
+                    demand_shock_percent,
+                    supplier_cost_shock_start_month,
+                    supplier_cost_shock_percent,
+                    ..OperatingCompanyConfig::default()
+                })?;
+                print_operating_company_report(&report);
+            }
+        },
+        Commands::Traps { sub } => match sub {
+            TrapCommands::Discover {
+                months,
+                grid_points,
+                max_demand_drop_percent,
+                max_cost_inflation_percent,
+                price_change_percent,
+                demand_elasticity,
+            } => {
+                let report = discover_company_traps(
+                    &CompanyAgent::new(1, 1, 1, 100_000, 20_000),
+                    months,
+                    grid_points,
+                    max_demand_drop_percent,
+                    max_cost_inflation_percent,
+                    price_change_percent,
+                    demand_elasticity,
+                )?;
+                print_trap_report(&report);
+            }
+        },
+        Commands::Validate { sub } => match sub {
+            ValidationCommands::IndiaHces => {
+                let report = validate_india_hces_2023_24();
+                print_india_hces_report(&report);
+                if !report.passes() {
+                    return Err(simulation_error(
+                        "India HCES holdout validation exceeded the error tolerance",
+                    ));
+                }
+            }
+        },
+        Commands::Industry { sub } => match sub {
+            IndustryCommands::IndiaStaples {
+                months,
+                people_per_segment,
+                firms_per_market,
+                supply_shock_percent,
+                demand_shock_percent,
+                price_elasticity,
+            } => {
+                let report = simulate_industry(IndustryConfig {
+                    months,
+                    people_per_segment,
+                    firms_per_market,
+                    supply_shock_percent,
+                    demand_shock_percent,
+                    price_elasticity,
+                })?;
+                print_industry_report(&report);
+            }
+        },
         Commands::Benchmark { agents } => cmd_benchmark(agents),
     }
     Ok(())
@@ -504,6 +679,203 @@ fn print_comparison(report: &DecisionComparison) {
         report.average_profit_delta,
         report.average_cash_delta,
         report.insolvency_rate_delta * 100.0
+    );
+}
+
+fn print_operating_company_report(report: &OperatingCompanyReport) {
+    println!(
+        "Operating company: {} of {} months, seed={}, production capacity={} units/month",
+        report.months_completed,
+        report.planned_months,
+        report.seed,
+        report.production_capacity_units_per_month
+    );
+    for month in &report.months {
+        println!(
+            "  month {:>3}: demand={} produced={} price=₹{} sales=₹{} materials=₹{} wages=₹{} supplier-payments=₹{} bank-drawn=₹{} repaid=₹{} interest=₹{} cash=₹{} debt=₹{} payables=₹{}{}",
+            month.month,
+            month.market_demand_units,
+            month.production_units,
+            month.unit_price_rupees,
+            month.sales_revenue_rupees,
+            month.material_invoice_rupees,
+            month.wages_due_rupees,
+            month.supplier_payments_rupees,
+            month.bank_credit_drawn_rupees,
+            month.bank_principal_repaid_rupees,
+            month.interest_accrued_rupees,
+            month.cash_end_rupees,
+            month.bank_debt_end_rupees,
+            month.supplier_payables_end_rupees,
+            if month.insolvent { " DEFAULT" } else { "" }
+        );
+    }
+    let status = report
+        .failure_month
+        .map(|month| format!("defaulted in month {month}"))
+        .unwrap_or_else(|| "operated through planned horizon".to_string());
+    println!(
+        "Summary: {status}; sold={} units; sales=₹{} material-cost=₹{} wages=₹{} interest=₹{} net-profit=₹{}",
+        report.total_units_sold,
+        report.total_sales_revenue_rupees,
+        report.total_material_cost_rupees,
+        report.total_wages_rupees,
+        report.total_interest_rupees,
+        report.net_profit_rupees
+    );
+    println!(
+        "Closing balances: cash=₹{} bank-debt=₹{} supplier-payables=₹{} unpaid-wages=₹{}",
+        report.ending_cash_rupees,
+        report.ending_bank_debt_rupees,
+        report.ending_supplier_payables_rupees,
+        report.ending_unpaid_wages_rupees
+    );
+    println!(
+        "Accounting: ledger invariants {}, cash conservation {}",
+        if report.ledger_invariants_passed {
+            "passed"
+        } else {
+            "FAILED"
+        },
+        if report.cash_conserved {
+            "passed"
+        } else {
+            "FAILED"
+        }
+    );
+}
+
+fn print_trap_report(report: &TrapDiscoveryReport) {
+    println!(
+        "Automated trap search: {} scenarios ({}x{} grid), {} months",
+        report.scenarios_tested,
+        report.grid_points_per_axis,
+        report.grid_points_per_axis,
+        report.months
+    );
+    println!(
+        "Failure scenarios: {}. Search counts are not probability estimates.",
+        report.failure_scenarios
+    );
+    if report.findings.is_empty() {
+        println!("No failure found in the searched grid; this does not establish safety.");
+        return;
+    }
+
+    for finding in &report.findings {
+        println!(
+            "\n{} | {:?} severity | {:?} trap",
+            finding.id, finding.severity, finding.category
+        );
+        println!(
+            "Triggers: demand drop={:.1}%, cost inflation=+{:.1}%, price decision={:+.1}%",
+            finding.demand_drop_percent,
+            finding.cost_inflation_percent,
+            finding.price_change_percent
+        );
+        println!(
+            "Failure month={}, minimum cash={}, peak payables={}",
+            finding.failure_month, finding.minimum_cash, finding.peak_payables
+        );
+        match finding.baseline_failure_month {
+            Some(month) => println!("Baseline price also fails in month {month}."),
+            None => println!("Baseline price survives the full horizon."),
+        }
+        for mitigation in &finding.mitigations {
+            println!(
+                "Mitigation tested: {} — {}",
+                mitigation.action,
+                if mitigation.prevents_failure {
+                    "prevents failure"
+                } else {
+                    "failure remains"
+                }
+            );
+        }
+        println!("Causal path (month: cash, payables):");
+        let visible_path_start = finding.causal_path.len().saturating_sub(6);
+        for point in &finding.causal_path[visible_path_start..] {
+            println!(
+                "  {}: {}, {}",
+                point.month, point.available_cash, point.outstanding_payables
+            );
+        }
+    }
+    if report.more_findings_available {
+        println!("\nShowing the 5 least-stress failures; additional findings were found.");
+    }
+}
+
+fn print_india_hces_report(report: &IndiaHcesValidationReport) {
+    println!(
+        "India MPCE distribution validation against MoSPI HCES {}-{}",
+        report.validation_year,
+        report.validation_year + 1
+    );
+    println!(
+        "Lognormal shape fitted to 2022-23 mean/median; holdout: published share below mean. Tolerance: {:.1} percentage points.",
+        report.tolerance_percentage_points
+    );
+    for sector in [report.rural, report.urban] {
+        println!(
+            "{}: calibration mean/median=₹{:.0}/₹{:.0}; validation mean=₹{:.0}; below-mean share predicted={:.2}%, observed={:.1}%, absolute error={:.2} pp — {}",
+            sector.sector,
+            sector.calibration_mean_mpce,
+            sector.calibration_median_mpce,
+            sector.validation_mean_mpce,
+            sector.predicted_below_mean_percent,
+            sector.observed_below_mean_percent,
+            sector.absolute_error_percentage_points,
+            if sector.passes { "PASS" } else { "FAIL" }
+        );
+    }
+    println!(
+        "Overall: {}. This validates only the MPCE distribution shape, not ERS household dynamics or causal behavior.",
+        if report.passes() { "PASS" } else { "FAIL" }
+    );
+    println!("Sources: MoSPI HCES 2022-23 and 2023-24 final reports.");
+}
+
+fn print_industry_report(report: &industry::SimulationReport) {
+    println!("India rice/wheat industry simulation");
+    println!(
+        "Scale: {} equivalent people in each rural/urban segment, {} months, {} suppliers per commodity-sector market",
+        report.people_per_segment, report.months, report.firms_per_market
+    );
+    println!("Monthly market outcomes aggregated over the simulation:");
+    for market in &report.markets {
+        let clearing_price = market
+            .average_clearing_price_rupees_per_kg
+            .map(|price| format!("₹{price}/kg"))
+            .unwrap_or_else(|| "no trades".to_string());
+        println!(
+            "  {} {}: baseline={} kg, demand={} kg, offered={} kg, sold={} kg, unmet={} kg, reference=₹{}/kg, average clearing={}",
+            market.sector,
+            market.staple,
+            market.baseline_demand_kg,
+            market.demand_kg,
+            market.offered_supply_kg,
+            market.sold_kg,
+            market.unmet_demand_kg,
+            market.reference_price_rupees_per_kg,
+            clearing_price
+        );
+    }
+    println!(
+        "Accounting: ledger invariants {}, cash conservation {}, inventory reconciliation {} (opening/final cash ₹{}/{})",
+        if report.ledger_invariants_passed {
+            "passed"
+        } else {
+            "FAILED"
+        },
+        if report.cash_conserved { "passed" } else { "FAILED" },
+        if report.inventory_reconciled {
+            "passed"
+        } else {
+            "FAILED"
+        },
+        report.initial_cash_rupees,
+        report.final_cash_rupees
     );
 }
 
