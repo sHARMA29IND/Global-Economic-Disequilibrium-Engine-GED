@@ -130,6 +130,7 @@ dependencies = [
  "agent-behaviour",
  "agent-core",
  "clap",
+ "companies",
  "households",
  "kernel",
  "markets",
@@ -150,6 +151,7 @@ dependencies = [
  "agent-core",
  "kernel",
  "serde",
+ "thiserror",
 ]
 
 [[package]]

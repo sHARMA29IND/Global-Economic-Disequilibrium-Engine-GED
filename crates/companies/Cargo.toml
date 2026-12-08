@@ -8,3 +8,4 @@ agent-core = { path = "../agent-core" }
 accounting = { path = "../accounting" }
 kernel = { path = "../kernel" }
 serde = { workspace = true }
+thiserror = { workspace = true }

@@ -5,6 +5,7 @@ use accounting::{
 use agent_behaviour::decide_purchase;
 use agent_core::{AgentPool, CompanyAgent, HouseholdAgent};
 use clap::{Parser, Subcommand};
+use companies::{compare_price_decision, DecisionComparison};
 use households::HouseholdState;
 use kernel::{SimClock, SimRng, TimeResolution};
 use markets::{Bid, GoodsMarket, Offer};
@@ -37,6 +38,21 @@ enum Commands {
         #[arg(long, default_value_t = 1000)]
         agents: u64,
     },
+    /// Compare a company's baseline with a price change under paired demand scenarios
+    Compare {
+        #[arg(long, default_value_t = 12)]
+        months: u32,
+        #[arg(long, default_value_t = 1000)]
+        runs: u32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 10.0)]
+        price_change_percent: f64,
+        #[arg(long, default_value_t = 1.0)]
+        demand_elasticity: f64,
+        #[arg(long, default_value_t = 0.02)]
+        inflation: f64,
+    },
     /// Benchmark agent throughput
     Benchmark {
         #[arg(long, default_value_t = 100_000)]
@@ -67,6 +83,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => {
             let report = run_simulation(months, seed, agents)?;
             print_report(&report);
+        }
+        Commands::Compare {
+            months,
+            runs,
+            seed,
+            price_change_percent,
+            demand_elasticity,
+            inflation,
+        } => {
+            let report = compare_price_decision(
+                &CompanyAgent::new(1, 1, 1, 100_000, 20_000),
+                months,
+                runs,
+                seed,
+                price_change_percent,
+                demand_elasticity,
+                inflation,
+            )?;
+            print_comparison(&report);
         }
         Commands::Benchmark { agents } => cmd_benchmark(agents),
     }
@@ -432,6 +467,43 @@ fn print_report(report: &SimulationReport) {
     println!(
         "  min={} p25={} median={} p75={} max={}",
         report.min_cash, report.p25_cash, report.median_cash, report.p75_cash, report.max_cash
+    );
+}
+
+fn print_comparison(report: &DecisionComparison) {
+    println!(
+        "Company decision comparison: runs={}, months={}, seed={}",
+        report.runs, report.months, report.seed
+    );
+    println!(
+        "Alternative: price {:+.1}%, demand elasticity {:.2}, inflation {:.2}%",
+        report.price_change_percent,
+        report.demand_elasticity,
+        report.inflation * 100.0
+    );
+    println!(
+        "Baseline:   revenue={:.2}, costs={:.2}, profit={:.2}, ending cash={:.2}, insolvency={:.2}%",
+        report.baseline.average_revenue,
+        report.baseline.average_costs,
+        report.baseline.average_net_profit,
+        report.baseline.average_ending_cash,
+        report.baseline.insolvency_rate * 100.0
+    );
+    println!(
+        "Alternative: revenue={:.2}, costs={:.2}, profit={:.2}, ending cash={:.2}, insolvency={:.2}%",
+        report.alternative.average_revenue,
+        report.alternative.average_costs,
+        report.alternative.average_net_profit,
+        report.alternative.average_ending_cash,
+        report.alternative.insolvency_rate * 100.0
+    );
+    println!(
+        "Paired deltas: revenue={:+.2}, costs={:+.2}, profit={:+.2}, ending cash={:+.2}, insolvency={:+.2} percentage points",
+        report.average_revenue_delta,
+        report.average_cost_delta,
+        report.average_profit_delta,
+        report.average_cash_delta,
+        report.insolvency_rate_delta * 100.0
     );
 }
 

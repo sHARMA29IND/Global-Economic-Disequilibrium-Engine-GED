@@ -16,3 +16,4 @@ kernel = { path = "../../crates/kernel" }
 markets = { path = "../../crates/markets" }
 transactions = { path = "../../crates/transactions" }
 clap = { workspace = true }
+companies = { path = "../../crates/companies" }
