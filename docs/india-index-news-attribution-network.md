@@ -2,22 +2,32 @@
 
 ## Goal and period
 
-Build a dated network for the two years ending 11 December 2026, starting with
+Build a dated network for the four years ending 11 December 2026, starting with
 S&P BSE SENSEX, NIFTY 50, and NIFTY BANK. Add other headline and sector indices
 through configuration (for example NIFTY 500, NIFTY IT, and NIFTY Financial
 Services).
 
-The current market input is only a 10 December 2026 EOD snapshot. This network
-does not yet have a two-year index/stock price history, historical index
-weights, or a historical global-news panel. The existing company filings and
-contract network are separate data sources and do not fill those gaps. In
-particular, the local equities-announcement archive currently reaches only
-October 2021, so it cannot provide company news for this two-year period.
+Four years of index OHLC history have now been collected locally for SENSEX,
+NIFTY 50, NIFTY BANK, NIFTY Financial Services, NIFTY IT, NIFTY Auto, NIFTY
+FMCG, NIFTY Pharma, NIFTY Metal, NIFTY 500, NIFTY MIDCAP 150, and NIFTY
+SMALLCAP 250. NIFTY total-return series are also stored separately. The
+dedicated dataset is at
+`data/india-market-calibration-2022-12-11_2026-12-11/` and uses 46.6 MB of its
+10 GB cap. It is local-only because raw exchange data and some factor series
+have source terms limiting redistribution.
+
+The network still has no four-year stock OHLCV panel, historical point-in-time
+index membership/weights, or article-level news. GDELT historical volume
+timeline requests from this server returned HTTP 429. The existing company filings and
+contract network are separate sources and do not fill those gaps. In
+particular, the local equities-announcement archive reaches only October 2021,
+so it cannot provide company news for this period.
 
 The builder is [build_index_stock_news_network.py](../ingestion/india/build_index_stock_news_network.py).
 It transforms normalized, source-linked CSVs into network edges and a coverage
-manifest. It does not download or fabricate historical inputs. The two-year
-network is therefore a defined build target, not a populated dataset yet.
+manifest. It does not download or fabricate historical inputs. The four-year
+network is partially populated at the index level, not at the stock membership,
+stock-price, or article-link level.
 For empirical, editable weights on aligned news, macro, and global-market
 features, see the [market calibration workflow](india-market-calibration.md).
 
@@ -107,7 +117,7 @@ news, scheduled releases, market-wide shocks, liquidity, and endogeneity.
   but must not be treated as a complete daily historical weight feed without
   checking their archive coverage and terms.
 - GDELT offers historical news data and article metadata, but its raw news
-  knowledge graph is very large. For a two-year project, use targeted entity
+  knowledge graph is very large. For this four-year project, use targeted entity
   queries or a bounded cloud query; do not download the whole global corpus.
   GDELT coverage and entity extraction are not exhaustive, and article links
   can expire.
