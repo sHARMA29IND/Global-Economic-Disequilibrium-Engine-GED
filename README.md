@@ -303,6 +303,10 @@ specifies the SENSEX/NIFTY50/NIFTY BANK data model, event windows, sources, and
 coverage checks. The [network builder](ingestion/india/build_index_stock_news_network.py)
 produces source-linked contribution and news-event edges from normalized CSVs.
 Its required two-year historical inputs have not yet been acquired or populated.
+The [market calibration workflow](docs/india-market-calibration.md) keeps
+official index constituent weights separate from adjustable, walk-forward
+fitted weights for news, macro, and global market factors. It cannot fit
+coefficients until the historical feature panel is collected.
 
 The network demo uses an illustrative company graph. The listed-economy run
 also accepts exact-match observed order links. This example shocks demand for

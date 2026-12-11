@@ -18,6 +18,8 @@ The builder is [build_index_stock_news_network.py](../ingestion/india/build_inde
 It transforms normalized, source-linked CSVs into network edges and a coverage
 manifest. It does not download or fabricate historical inputs. The two-year
 network is therefore a defined build target, not a populated dataset yet.
+For empirical, editable weights on aligned news, macro, and global-market
+features, see the [market calibration workflow](india-market-calibration.md).
 
 ## Network objects
 
