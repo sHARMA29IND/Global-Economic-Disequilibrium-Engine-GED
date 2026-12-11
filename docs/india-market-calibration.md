@@ -11,26 +11,70 @@ the [BSE index archive](https://www.bseindia.com/indices/IndexArchiveData.html),
 and [FRED graph CSV downloads](https://fred.stlouisfed.org/help/data/downloading/using-the-download-data-link/).
 
 It currently contains 11,915 daily OHLC rows across SENSEX and 11 NIFTY indexes,
-10,923 NIFTY total-return observations, 11 daily factor features per index,
-the raw reference series, and the generated calibration/event-study artifacts.
-The dataset uses 46.6 MB of the hard 10,000,000,000-byte cap. No external drive
-is needed. Calibration targets use price-index closes consistently; NIFTY TRI
-values are retained separately because the collected SENSEX source did not
-include a matching SENSEX TRI series.
+10,923 NIFTY total-return observations, 17 candidate factor features per index,
+the raw reference series, and generated calibration/event-study artifacts. It uses
+about 131 MB of the hard 10,000,000,000-byte cap. No external drive is needed.
+Calibration targets use price-index closes consistently; NIFTY TRI values are
+retained separately because the collected SENSEX source did not include a
+matching SENSEX TRI series.
 
-The fitted daily features are lagged S&P 500 and NASDAQ returns, same-session
+The fitted daily inputs are lagged S&P 500 and NASDAQ returns, same-session
 Nikkei close return, VIX level, U.S. 2-year and 10-year yield changes, Brent
-return, broad U.S. dollar return, USD/INR return, RBI repo level, and repo
-change. Tokyo closes at 15:30 JST (06:30 UTC), before the India close at 15:30
-IST (10:00 UTC); the other daily FRED inputs are aligned to a prior source
-date. The RBI repo series is built from the official RBI rate history, with
-2026 changes linked to their dated MPC releases.
+and WTI returns, broad U.S. dollar return, USD/INR return, RBI repo level, and
+repo change. `macro.inr_per_usd_return_pct` is positive when USD/INR rises (the
+rupee weakens); `global.usd_broad_return_pct` is positive when the broad
+trade-weighted U.S. dollar strengthens. Those are separate currency signals.
+Tokyo closes at 15:30 JST (06:30 UTC), before the India close at 15:30 IST
+(10:00 UTC); the other daily FRED inputs are aligned to a prior source date.
+The RBI repo series is built from the official RBI rate history, with 2026
+changes linked to their dated MPC releases.
+
+The [World Bank Pink Sheet](https://www.worldbank.org/en/research/commodity-markets)
+adds monthly gold prices plus energy, metals/minerals, and agriculture price
+indexes to the fitted factor set. The retained workbook also has monthly
+series for copper, aluminum, iron ore, nickel, silver, coal, natural gas,
+wheat, palm oil, and other commodities; the extract has 16,251 monthly rows
+across 21 series and is saved as `world_bank_commodity_monthly.csv`. The latest
+workbook was updated 2 December 2026. Monthly returns are delayed by two
+calendar months after their source month to avoid guessing an exact historic
+release day. They repeat across daily rows, so there are about 49 distinct
+monthly signals over this four-year panel, not 992 independent commodity
+observations. To limit overfitting, the daily model fits gold and the three
+major commodity groups; individual copper, aluminum, iron ore, nickel, silver,
+coal, natural gas, wheat, and palm oil series remain available in the monthly
+file for sector-specific follow-up, but do not each receive a separate fitted
+weight yet. Brent and WTI also enter separately as daily oil-market signals.
+
+For broader INR strength, a separate candidate uses the [BIS Broad Effective
+Exchange Rate for India](https://fred.stlouisfed.org/series/NBINBIS). A rising
+index indicates INR appreciation against a trade-weighted basket; its monthly
+return is delayed by two calendar months. The preferred exploratory fit leaves
+this candidate out: it improved holdout MAE for only 3 of 12 indexes versus
+the 16-factor commodity fit and reduced the number beating simple baselines
+from 7 to 5. The 17-factor candidate remains available for sensitivity runs.
+RBI also publishes official 40-currency NEER/REER tables
+([RBI methodology and coverage](https://www.rbi.org.in/SCRIPTs/PublicationsView.aspx?id=24094)).
+
+These are global USD monthly prices, not Indian rupee futures. The [MCX
+exchange](https://www.mcxindia.com/technology/datafeed) describes end-of-day
+commodity OHLC, volume, and open interest, and says historical contract data
+is provided on request under its data-feed terms. The current commodity factor
+fit therefore uses the compact public global benchmark series rather than
+pretending it has daily MCX futures. A currency-converted Indian commodity
+price panel would be a later improvement.
 
 The downloaded monthly India CPI and 10-year government yield series are
 reference-only. They are excluded from the fit because the keyless CSV does
 not supply historical point-in-time vintages and precise publication
 timestamps. The weekly high-yield spread is also retained raw but excluded
 because its coverage would discard too many daily sessions.
+
+The World Bank workbook and BIS effective-exchange-rate CSV are current
+releases, not complete archives of past published vintages. Their monthly
+features are delayed by two calendar months and are useful as exploratory
+global-cost and currency proxies, but that lag does not recover each historical
+revision. Treat the associated weights as provisional until as-published
+monthly vintages or licensed daily sources are available.
 
 The retained collection does **not** include historical stock-level OHLCV,
 point-in-time index constituents/weights, or broad article-level news. The
@@ -111,8 +155,8 @@ multipliers, for example:
 ```json
 {
   "NIFTY 50": {
-    "global.usd_inr_return_percent": 1.0,
-    "news.domestic_policy.sentiment": 0.8
+    "macro.inr_per_usd_return_pct": 1.0,
+    "commodity.gold_usd_return_pct": 0.8
   }
 }
 ```
@@ -129,22 +173,31 @@ source observations or official index composition.
 
 ## Current fit and limits
 
-The fitted exploratory artifact is
-`data/india-market-calibration-2022-12-11_2026-12-11/calibration/weights_market_macro_only.json`.
-It contains standardized ridge coefficients for 12 indexes, with 992 complete
-observations per NIFTY index and 991 for SENSEX. Each model uses the earliest
+The preferred exploratory artifact is
+`data/india-market-calibration-2022-12-11_2026-12-11/calibration/weights_market_macro_commodity_v1.json`.
+It contains standardized coefficients for 12 indexes and 16 factors per
+index, with 992 complete observations per NIFTY index and 991 for SENSEX. Each
+model uses the earliest
 60% for fit, the next 20% for validation, and the latest 20% for a chronological
 holdout. The final block is 20 February–11 December 2026 for most NIFTY indexes.
+The 17-factor INR-NEER candidate is
+`calibration/weights_market_macro_commodity_currency_v1.json`. Side-by-side
+11-, 16-, and 17-factor results are in
+`calibration/factor_set_comparison_macro_commodity_currency.json`.
 
-The latest holdout is weak: only NIFTY 500 and NIFTY MIDCAP 150 beat both the
-zero-return and training-mean MAE baselines; the other ten models do not. For
-example, NIFTY 50 holdout MAE is 0.796% versus 0.750% for zero and 0.750% for
-the training-mean baseline; NIFTY BANK is 0.983% versus 0.918% and 0.920%;
-SENSEX is 0.870% versus 0.777% and 0.778%. The fitted U.S. equity coefficients
-are collinear and can change sign when the feature set changes. These are
-empirical sensitivity estimates for research, not production defaults or
-forecast claims. The holdout was viewed during feature development and is no
-longer an untouched final check.
+On the latest holdout, 7 of 12 models beat both zero-return and training-mean
+MAE baselines with the 16-factor fit, up from 2 of 12 with the prior 11-feature
+set; MAE improved against that prior set for all 12 indexes on the same holdout
+sessions. The separate 17-factor INR-NEER candidate beat both baselines for 5
+of 12 indexes. The three headline indexes still miss the simple baselines:
+NIFTY 50 MAE is 0.774%
+versus 0.750% for zero and 0.750% for the training mean; NIFTY BANK is 0.935%
+versus 0.918% and 0.920%; SENSEX is 0.841% versus 0.777% and 0.778%. Commodity
+features are monthly, repeated on daily sessions, and sourced from the latest
+workbook vintage; coefficient signs vary by index. Treat those weights as
+provisional rather than standards. They are empirical sensitivity estimates,
+not production defaults or forecast claims. The holdout was viewed during
+feature development and is no longer an untouched final check.
 
 The event study is stored at
 `data/india-market-calibration-2022-12-11_2026-12-11/calibration/rbi_policy_event_summary.json`.
@@ -153,8 +206,9 @@ changes are not consensus surprises; returns around them include other
 information, so the results are descriptive associations only. Seven events
 are too few for a stable news-category coefficient.
 
-**Current readiness:** benchmark-level historical factor fitting is now
-reproducible, but the full market simulation is not ready. It still needs a
+**Current readiness:** benchmark-level historical factor fitting now includes
+currency and global commodity proxies, but the full market simulation is not
+ready. It still needs a
 usable historical news panel and point-in-time stock membership/returns to
 model constituent effects. The fitted JSON is not consumed by the Rust market
 scenario command. Do not fill missing news weights with assumed values. GDELT's

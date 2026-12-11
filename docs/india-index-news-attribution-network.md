@@ -12,9 +12,11 @@ NIFTY 50, NIFTY BANK, NIFTY Financial Services, NIFTY IT, NIFTY Auto, NIFTY
 FMCG, NIFTY Pharma, NIFTY Metal, NIFTY 500, NIFTY MIDCAP 150, and NIFTY
 SMALLCAP 250. NIFTY total-return series are also stored separately. The
 dedicated dataset is at
-`data/india-market-calibration-2022-12-11_2026-12-11/` and uses 46.6 MB of its
-10 GB cap. It is local-only because raw exchange data and some factor series
-have source terms limiting redistribution.
+`data/india-market-calibration-2022-12-11_2026-12-11/` and uses about 131 MB of
+its 10 GB cap, including USD/INR, trade-weighted currency, and monthly global
+commodity factors. It is
+local-only because raw exchange data and some factor series have source terms
+limiting redistribution.
 
 The network still has no four-year stock OHLCV panel, historical point-in-time
 index membership/weights, or article-level news. GDELT historical volume

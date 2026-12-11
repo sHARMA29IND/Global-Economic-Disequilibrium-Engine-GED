@@ -16,8 +16,10 @@ import datetime as dt
 import email.utils
 import html
 import http.cookiejar
+import io
 import json
 import math
+import posixpath
 import re
 import subprocess
 import sys
@@ -25,6 +27,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+from bisect import bisect_right
+from xml.etree import ElementTree
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -32,6 +37,7 @@ from typing import Any
 
 START = dt.date(2022, 12, 11)
 END = dt.date(2026, 12, 11)
+FRED_DOWNLOAD_START = (START.replace(day=1) - dt.timedelta(days=62)).replace(day=1)
 CAP_BYTES = 10_000_000_000
 DATASET_NAME = "india-market-calibration-2022-12-11_2026-12-11"
 NIFTY_PAGE = "https://www.niftyindices.com/reports/historical-data"
@@ -39,6 +45,7 @@ NIFTY_API = "https://www.niftyindices.com/BackPage/"
 BSE_PAGE = "https://www.bseindia.com/indices/IndexArchiveData.html"
 BSE_API = "https://api.bseindia.com/BseIndiaAPI/api/ProduceCSVForDate/w"
 FRED_BASE = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+WORLD_BANK_COMMODITY_PAGE = "https://www.worldbank.org/en/research/commodity-markets"
 RBI_RATE_HISTORY = "https://www.rbi.org.in/ScriptS/PublicationsView.aspx?id=23865"
 
 # Point-in-time release history is used for policy rates, which do not have a
@@ -70,20 +77,22 @@ NIFTY_INDEXES = [
     "NIFTY SMALLCAP 250",
 ]
 
-# FRED daily price/rate series used as lagged market inputs. The Indian 10-year
-# series is downloaded for reference only because a real-time vintage is not
-# available from this keyless CSV route.
+# FRED market and macro series. The Indian 10-year yield and CPI series are
+# downloaded for reference only because this keyless CSV route does not supply
+# point-in-time vintages and release timestamps.
 FRED_SERIES = [
     "SP500",
     "VIXCLS",
     "DGS10",
     "DGS2",
     "DCOILBRENTEU",
+    "DCOILWTICO",
     "DEXINUS",
     "DTWEXBGS",
     "BAMLH0A0HYM2",
     "INDIRLTLT01STM",
     "INDCPALTT01IXNBM",
+    "NBINBIS",
     "NIKKEI225",
     "NASDAQCOM",
 ]
@@ -100,8 +109,47 @@ FRED_FEATURES = {
     "DGS10": ("global.us10y_change_bps", "basis_points", "change_bps"),
     "DGS2": ("global.us2y_change_bps", "basis_points", "change_bps"),
     "DCOILBRENTEU": ("global.brent_return_pct", "percent_return", "return_pct"),
+    "DCOILWTICO": ("global.wti_return_pct", "percent_return", "return_pct"),
     "DEXINUS": ("macro.inr_per_usd_return_pct", "percent_return", "return_pct"),
     "DTWEXBGS": ("global.usd_broad_return_pct", "percent_return", "return_pct"),
+}
+FRED_MONTHLY_FEATURES = {
+    "NBINBIS": "macro.inr_neer_return_pct",
+}
+
+# Monthly World Bank Pink Sheet values. Daily Indian commodity futures are
+# available from MCX under its data-feed terms; the public workbook provides a
+# compact, long-history cross-commodity panel suitable for lagged macro inputs.
+WORLD_BANK_PRICE_COLUMNS = {
+    "C": ("Crude oil, Brent", "usd_per_barrel"),
+    "E": ("Crude oil, WTI", "usd_per_barrel"),
+    "F": ("Coal, Australian", "usd_per_metric_ton"),
+    "I": ("Natural gas, Europe", "usd_per_mmbtu"),
+    "W": ("Palm oil", "usd_per_metric_ton"),
+    "AK": ("Wheat, US SRW", "usd_per_metric_ton"),
+    "BK": ("Aluminum", "usd_per_metric_ton"),
+    "BL": ("Iron ore, cfr spot", "usd_per_dmtu"),
+    "BM": ("Copper", "usd_per_metric_ton"),
+    "BP": ("Nickel", "usd_per_metric_ton"),
+    "BR": ("Gold", "usd_per_troy_oz"),
+    "BS": ("Platinum", "usd_per_troy_oz"),
+    "BT": ("Silver", "usd_per_troy_oz"),
+}
+WORLD_BANK_INDEX_COLUMNS = {
+    "B": ("Total Index", "index_2010_100"),
+    "C": ("Energy", "index_2010_100"),
+    "D": ("Non-energy", "index_2010_100"),
+    "E": ("Agriculture", "index_2010_100"),
+    "G": ("Food", "index_2010_100"),
+    "O": ("Metals & Minerals", "index_2010_100"),
+    "P": ("Base Metals ex Iron Ore", "index_2010_100"),
+    "Q": ("Precious Metals", "index_2010_100"),
+}
+WORLD_BANK_FITTED_SERIES = {
+    "Gold": "commodity.gold_usd_return_pct",
+    "Energy": "commodity.world_bank_energy_index_return_pct",
+    "Metals & Minerals": "commodity.world_bank_metals_minerals_index_return_pct",
+    "Agriculture": "commodity.world_bank_agriculture_index_return_pct",
 }
 
 
@@ -281,7 +329,7 @@ def parse_bse_csv(raw: bytes) -> list[dict[str, str]]:
 def fred_url(series_id: str) -> str:
     return FRED_BASE + "?" + urllib.parse.urlencode({
         "id": series_id,
-        "cosd": "2022-12-01",
+        "cosd": FRED_DOWNLOAD_START.isoformat(),
         "coed": END.isoformat(),
     })
 
@@ -303,13 +351,147 @@ def parse_fred(raw: bytes, series_id: str) -> list[tuple[dt.date, float]]:
     return values
 
 
+def excel_column(cell_reference: str) -> str:
+    return re.match(r"[A-Z]+", cell_reference).group(0)
+
+
+def parse_world_bank_workbook(raw: bytes) -> tuple[dict[str, list[tuple[dt.date, float]]], str]:
+    """Read the small, public Pink Sheet workbook without third-party packages."""
+    namespace = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+                 "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                 "pr": "http://schemas.openxmlformats.org/package/2006/relationships"}
+    with zipfile.ZipFile(io.BytesIO(raw)) as workbook:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in workbook.namelist():
+            strings_root = ElementTree.fromstring(workbook.read("xl/sharedStrings.xml"))
+            shared = [
+                "".join(text.text or "" for text in item.findall(".//m:t", namespace))
+                for item in strings_root.findall("m:si", namespace)
+            ]
+
+        relationships_root = ElementTree.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
+        relationships = {
+            relation.attrib["Id"]: posixpath.normpath(
+                "xl/" + relation.attrib["Target"].lstrip("/")
+                if not relation.attrib["Target"].startswith("/" )
+                else relation.attrib["Target"].lstrip("/")
+            )
+            for relation in relationships_root.findall("pr:Relationship", namespace)
+        }
+        workbook_root = ElementTree.fromstring(workbook.read("xl/workbook.xml"))
+        sheet_paths = {
+            sheet.attrib["name"]: relationships[sheet.attrib[f"{{{namespace['r']}}}id"]]
+            for sheet in workbook_root.findall("m:sheets/m:sheet", namespace)
+        }
+
+        def rows_for(sheet_name: str) -> list[dict[str, str]]:
+            sheet_root = ElementTree.fromstring(workbook.read(sheet_paths[sheet_name]))
+            result = []
+            for row in sheet_root.findall(".//m:sheetData/m:row", namespace):
+                values: dict[str, str] = {}
+                for cell in row.findall("m:c", namespace):
+                    value_node = cell.find("m:v", namespace)
+                    value = ""
+                    if value_node is not None and value_node.text is not None:
+                        value = value_node.text
+                        if cell.attrib.get("t") == "s":
+                            value = shared[int(value)]
+                    elif cell.attrib.get("t") == "inlineStr":
+                        value = "".join(node.text or "" for node in cell.findall(".//m:t", namespace))
+                    values[excel_column(cell.attrib["r"])] = value
+                result.append(values)
+            return result
+
+        price_rows = rows_for("Monthly Prices")
+        index_rows = rows_for("Monthly Indices")
+
+    updated_label = next(
+        (row.get("A", "") for row in price_rows[:5] if row.get("A", "").startswith("Updated on ")),
+        "",
+    )
+    series: dict[str, list[tuple[dt.date, float]]] = {}
+
+    def collect(rows: list[dict[str, str]], columns: dict[str, tuple[str, str]], first_data_row: int) -> None:
+        for column, (name, _unit) in columns.items():
+            values: list[tuple[dt.date, float]] = []
+            for row in rows[first_data_row - 1:]:
+                period = row.get("A", "")
+                match = re.fullmatch(r"(\d{4})M(\d{2})", period)
+                raw_value = row.get(column, "").strip()
+                if not match or not raw_value or raw_value in ("…", "..."):
+                    continue
+                try:
+                    value = float(raw_value)
+                except ValueError:
+                    continue
+                if math.isfinite(value):
+                    values.append((dt.date(int(match.group(1)), int(match.group(2)), 1), value))
+            series[name] = values
+
+    collect(price_rows, WORLD_BANK_PRICE_COLUMNS, 7)
+    collect(index_rows, WORLD_BANK_INDEX_COLUMNS, 10)
+    return series, updated_label
+
+
+def discover_world_bank_workbook_url() -> str:
+    page = curl_bytes(WORLD_BANK_COMMODITY_PAGE, timeout=60).decode("utf-8", "replace")
+    matches = re.findall(
+        r"https://thedocs\.worldbank\.org/en/doc/[^\"\s]+/related/CMO-Historical-Data-Monthly\.xlsx",
+        page,
+    )
+    if not matches:
+        raise RuntimeError("could not find the current monthly Pink Sheet workbook link on the World Bank page")
+    return matches[-1].replace("&amp;", "&")
+
+
+def collect_world_bank_commodities(
+    output: Path,
+) -> tuple[dict[str, list[tuple[dt.date, float]]], str, str, str | None]:
+    try:
+        workbook_url = discover_world_bank_workbook_url()
+        raw_path = output / "raw" / "world-bank" / "CMO-Historical-Data-Monthly.xlsx"
+        raw = curl_bytes(workbook_url, timeout=90)
+        if not raw.startswith(b"PK\x03\x04"):
+            raise RuntimeError(f"unexpected monthly workbook response: {raw[:80]!r}")
+        write_capped(output, raw_path, raw)
+        series, updated_label = parse_world_bank_workbook(raw)
+        return series, workbook_url, updated_label, None
+    except Exception as error:
+        return {}, "", "", f"{type(error).__name__}: {error}"
+
+
+def world_bank_monthly_returns(
+    values: list[tuple[dt.date, float]],
+) -> list[tuple[dt.date, dt.date, float]]:
+    """Return (source month, conservative availability date, percent change)."""
+    returns = []
+    for (previous_month, previous_value), (source_month, value) in zip(values, values[1:]):
+        month_gap = (source_month.year - previous_month.year) * 12 + source_month.month - previous_month.month
+        if month_gap != 1 or previous_value == 0:
+            continue
+        # The monthly workbook is typically released early the following month.
+        # Wait an additional month to avoid assuming an exact historic release day.
+        availability_month = source_month.month + 2
+        availability_year = source_month.year + (availability_month - 1) // 12
+        availability_month = (availability_month - 1) % 12 + 1
+        available_on = dt.date(availability_year, availability_month, 1)
+        returns.append((source_month, available_on, (value / previous_value - 1.0) * 100.0))
+    return returns
+
+
 def collect_fred(output: Path) -> tuple[dict[str, list[tuple[dt.date, float]]], dict[str, str]]:
     output_rows: dict[str, list[tuple[dt.date, float]]] = {}
     errors: dict[str, str] = {}
     def load_one(series: str) -> tuple[str, bytes | None, str | None]:
         try:
             raw_path = output / "raw" / "fred" / f"{series}.csv"
-            raw = raw_path.read_bytes() if raw_path.exists() else curl_bytes(fred_url(series), timeout=90)
+            raw = raw_path.read_bytes() if raw_path.exists() else b""
+            if raw.startswith(b"observation_date,"):
+                cached_rows = csv.DictReader(raw.decode("utf-8-sig").splitlines())
+                first = next(cached_rows, None)
+                if first and dt.date.fromisoformat(first["observation_date"][:10]) <= FRED_DOWNLOAD_START:
+                    return series, raw, None
+            raw = curl_bytes(fred_url(series), timeout=90)
             if not raw.startswith(b"observation_date,"):
                 return series, None, f"unexpected FRED response: {raw[:80]!r}"
             return series, raw, None
@@ -430,7 +612,19 @@ def build_repo_features(sessions: list[dt.date]) -> dict[dt.date, dict[str, Any]
 def build_feature_rows(
     index_rows: list[dict[str, str]],
     fred_data: dict[str, list[tuple[dt.date, float]]],
+    world_bank_data: dict[str, list[tuple[dt.date, float]]],
+    world_bank_url: str,
 ) -> list[dict[str, str]]:
+    neer_returns = world_bank_monthly_returns(fred_data.get("NBINBIS", []))
+    neer_availability = [item[1] for item in neer_returns]
+    commodity_returns = {
+        name: world_bank_monthly_returns(world_bank_data.get(name, []))
+        for name in WORLD_BANK_FITTED_SERIES
+    }
+    commodity_availability = {
+        name: [item[1] for item in values]
+        for name, values in commodity_returns.items()
+    }
     sessions_by_index: dict[str, list[dt.date]] = {}
     for row in index_rows:
         sessions_by_index.setdefault(row["index_symbol"], []).append(dt.date.fromisoformat(row["date"]))
@@ -463,6 +657,42 @@ def build_feature_rows(
                     "vintage_timestamp_utc": availability,
                     "source_record_id": source_id,
                     "source_url": f"https://fred.stlouisfed.org/series/{series_id}",
+                })
+            # The World Bank prices are monthly nominal USD averages. Use only
+            # the latest source month with a conservative two-calendar-month
+            # availability delay; do not project the current month backwards.
+            for series_name, feature_name in WORLD_BANK_FITTED_SERIES.items():
+                returns = commodity_returns[series_name]
+                position = bisect_right(commodity_availability[series_name], day) - 1
+                if position < 0:
+                    continue
+                source_month, available_on, value = returns[position]
+                availability = dt.datetime.combine(available_on, dt.time(0, 0), tzinfo=dt.timezone.utc).isoformat()
+                rows.append({
+                    "date": day.isoformat(),
+                    "index_symbol": symbol,
+                    "feature_name": feature_name,
+                    "feature_unit": "percent_return_monthly",
+                    "feature_value": format(value, ".12g"),
+                    "observed_at_utc": availability,
+                    "vintage_timestamp_utc": availability,
+                    "source_record_id": f"WORLD_BANK_PINK_SHEET:{series_name}:{source_month.isoformat()}",
+                    "source_url": world_bank_url,
+                })
+            neer_position = bisect_right(neer_availability, day) - 1
+            if neer_position >= 0:
+                source_month, available_on, value = neer_returns[neer_position]
+                availability = dt.datetime.combine(available_on, dt.time(0, 0), tzinfo=dt.timezone.utc).isoformat()
+                rows.append({
+                    "date": day.isoformat(),
+                    "index_symbol": symbol,
+                    "feature_name": FRED_MONTHLY_FEATURES["NBINBIS"],
+                    "feature_unit": "percent_return_monthly",
+                    "feature_value": format(value, ".12g"),
+                    "observed_at_utc": availability,
+                    "vintage_timestamp_utc": availability,
+                    "source_record_id": f"FRED:NBINBIS:{source_month.isoformat()}",
+                    "source_url": "https://fred.stlouisfed.org/series/NBINBIS",
                 })
             policy = repo.get(day)
             if policy:
@@ -634,7 +864,37 @@ def main() -> None:
     )
 
     fred_data, fred_errors = collect_fred(output)
-    feature_rows = build_feature_rows(collected_index_rows, fred_data)
+    world_bank_data, world_bank_url, world_bank_updated, world_bank_error = collect_world_bank_commodities(output)
+    world_bank_raw_rows: list[dict[str, str]] = []
+    for column, (name, unit) in WORLD_BANK_PRICE_COLUMNS.items():
+        for month, value in world_bank_data.get(name, []):
+            world_bank_raw_rows.append({
+                "observation_month": month.isoformat(),
+                "series_name": name,
+                "series_type": "price",
+                "value": format(value, ".12g"),
+                "unit": unit,
+                "source_record_id": f"WORLD_BANK_PINK_SHEET:{name}:{month.isoformat()}",
+                "source_url": world_bank_url,
+            })
+    for column, (name, unit) in WORLD_BANK_INDEX_COLUMNS.items():
+        for month, value in world_bank_data.get(name, []):
+            world_bank_raw_rows.append({
+                "observation_month": month.isoformat(),
+                "series_name": name,
+                "series_type": "index",
+                "value": format(value, ".12g"),
+                "unit": unit,
+                "source_record_id": f"WORLD_BANK_PINK_SHEET:{name}:{month.isoformat()}",
+                "source_url": world_bank_url,
+            })
+    write_csv(
+        output / "world_bank_commodity_monthly.csv",
+        ["observation_month", "series_name", "series_type", "value", "unit", "source_record_id", "source_url"],
+        sorted(world_bank_raw_rows, key=lambda row: (row["series_name"], row["observation_month"])),
+        output,
+    )
+    feature_rows = build_feature_rows(collected_index_rows, fred_data, world_bank_data, world_bank_url)
     write_csv(
         output / "india_market_features.csv",
         ["date", "index_symbol", "feature_name", "feature_unit", "feature_value", "observed_at_utc", "vintage_timestamp_utc", "source_record_id", "source_url"],
@@ -664,6 +924,7 @@ def main() -> None:
         "period_requested": [START.isoformat(), END.isoformat()],
         "retrieved_at_utc": fetched_at,
         "retained_storage_cap_bytes": CAP_BYTES,
+        "fred_download_start": FRED_DOWNLOAD_START.isoformat(),
         "retained_bytes": total_file_bytes(output),
         "index_source_coverage": index_coverage,
         "index_price_row_count": len(collected_index_rows),
@@ -673,16 +934,38 @@ def main() -> None:
             for series, values in fred_data.items()
         },
         "fred_series_errors": fred_errors,
+        "world_bank_commodity_source": {
+            "page_url": WORLD_BANK_COMMODITY_PAGE,
+            "workbook_url": world_bank_url,
+            "workbook_updated_label": world_bank_updated,
+            "monthly_rows": len(world_bank_raw_rows),
+            "series_coverage": {
+                name: {"row_count": len(values)} for name, values in world_bank_data.items()
+            },
+            "error": world_bank_error,
+            "fit_alignment": "Monthly returns become eligible from the first day two calendar months after the source month.",
+            "fitted_series": sorted(WORLD_BANK_FITTED_SERIES),
+        },
         "news_coverage": news_status,
         "calibration_features": sorted({row["feature_name"] for row in feature_rows}),
-        "market_feature_alignment": "Daily FRED factors use the latest observation date strictly before the Indian session, available by 09:15 IST; Nikkei return uses the source-date Tokyo close at 15:30 JST (06:30 UTC), which is before the Indian close at 15:30 IST (10:00 UTC).",
-        "fitted_fred_series": sorted(FRED_FEATURES),
-        "reference_only_fred_series": sorted(set(FRED_SERIES) - set(FRED_FEATURES)),
+        "market_feature_alignment": "Daily FRED factors use the latest observation date strictly before the Indian session, available by 09:15 IST; Nikkei return uses the source-date Tokyo close at 15:30 JST (06:30 UTC), which is before the Indian close at 15:30 IST (10:00 UTC). Monthly World Bank commodity and BIS broad INR effective-exchange-rate returns are delayed by two calendar months before use.",
+        "fitted_fred_series": sorted(set(FRED_FEATURES) | set(FRED_MONTHLY_FEATURES)),
+        "fitted_monthly_fred_series": sorted(FRED_MONTHLY_FEATURES),
+        "reference_only_fred_series": sorted(set(FRED_SERIES) - set(FRED_FEATURES) - set(FRED_MONTHLY_FEATURES)),
+        "fitted_world_bank_commodity_series": sorted(WORLD_BANK_FITTED_SERIES),
+        "currency_factor_interpretation": {
+            "macro.inr_per_usd_return_pct": "Positive values mean USD/INR rose and the rupee weakened against the US dollar.",
+            "macro.inr_neer_return_pct": "Positive values mean the BIS broad effective-exchange-rate index for India rose, indicating rupee appreciation against its trade-weighted currency basket.",
+            "global.usd_broad_return_pct": "Positive values mean the broad trade-weighted US dollar strengthened.",
+        },
         "news_weights_fitted": False,
         "rbi_policy_source": RBI_RATE_HISTORY,
         "source_and_vintage_limits": [
             "Exchange OHLC history is from the exchange/index publisher pages. Constituent weights and individual security histories are not included.",
             "FRED market data is lagged to a prior source date except the Nikkei close, which is aligned on the same Indian date because Tokyo closes before the India close. The weekly high-yield spread is retained raw but excluded from the fit because it leaves substantial daily coverage gaps. The FRED graph CSV does not expose historical vintages. The monthly India 10-year yield and India CPI index are retained as references and excluded from the model pending point-in-time vintages and release timestamps.",
+            "World Bank commodity history is published as monthly nominal USD averages/indexes. The retained workbook is a current release without a full historical vintage archive, so commodity features are delayed by two calendar months and remain exploratory; they are not Indian futures prices.",
+            "The currency feature panel already contains USD/INR and broad trade-weighted USD changes. USD/INR return is positive when the rupee weakens; the broad dollar return is positive when the USD strengthens.",
+            "The BIS broad India effective-exchange-rate series is monthly and comes from a current-vintage FRED CSV without a complete historical vintage archive. It is delayed by two calendar months and remains an exploratory currency-strength proxy.",
             "RBI repo levels and changes are official policy data. The 2026 changes supplement the published Table 40 using their dated official MPC releases.",
             "News coverage is incomplete. A 429 response blocked the historical GDELT API request; news-factor coefficients must not be set from the exchange data alone.",
             "This local research panel is not licensed for redistribution. Do not push raw exchange data to a public repository.",
@@ -701,6 +984,7 @@ def main() -> None:
         "feature_rows": len(feature_rows),
         "index_coverage": index_coverage,
         "fred_series_errors": fred_errors,
+        "world_bank_commodity_error": world_bank_error,
         "news_status": news_status,
     }, indent=2))
 
