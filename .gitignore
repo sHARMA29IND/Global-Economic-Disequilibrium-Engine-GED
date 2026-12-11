@@ -6,3 +6,5 @@ outputs/
 *.db
 **/*.env
 .ai/
+__pycache__/
+*.py[cod]

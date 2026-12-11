@@ -29,9 +29,15 @@ pub enum EmploymentStatus {
 
 // serde does not implement Default (required for `#[serde(skip)]`) for arrays
 // larger than [T; 32]. Provide explicit default functions for each padding field.
-fn default_reserved_176() -> [u8; 176] { [0u8; 176] }
-fn default_pad_4() -> [u8; 4] { [0u8; 4] }
-fn default_reserved_424() -> [u8; 424] { [0u8; 424] }
+fn default_reserved_176() -> [u8; 176] {
+    [0u8; 176]
+}
+fn default_pad_4() -> [u8; 4] {
+    [0u8; 4]
+}
+fn default_reserved_424() -> [u8; 424] {
+    [0u8; 424]
+}
 
 // --- HouseholdAgent (target ≤256 bytes) ---
 //
@@ -59,32 +65,38 @@ fn default_reserved_424() -> [u8; 424] { [0u8; 424] }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[repr(C)]
 pub struct HouseholdAgent {
-    pub id: u64,                      // 8
-    pub region: u16,                  // 2
-    pub agent_type: u8,               // 1 (AgentType as u8)
-    pub employment_status: u8,        // 1
-    pub population_weight: f32,       // 4
-    pub cash: i64,                    // 8
-    pub monthly_income: i32,          // 4
-    pub monthly_expenses: i32,        // 4
-    pub total_debt: i64,              // 8
-    pub savings: i64,                 // 8
-    pub risk_tolerance: f32,          // 4
-    pub price_sensitivity: f32,       // 4
-    pub brand_loyalty: f32,           // 4
-    pub consumption_propensity: f32,  // 4
-    pub economic_confidence: f32,     // 4
-    pub relationship_index: u32,      // 4
-    pub random_state: u64,            // 8
+    pub id: u64,                     // 8
+    pub region: u16,                 // 2
+    pub agent_type: u8,              // 1 (AgentType as u8)
+    pub employment_status: u8,       // 1
+    pub population_weight: f32,      // 4
+    pub cash: i64,                   // 8
+    pub monthly_income: i32,         // 4
+    pub monthly_expenses: i32,       // 4
+    pub total_debt: i64,             // 8
+    pub savings: i64,                // 8
+    pub risk_tolerance: f32,         // 4
+    pub price_sensitivity: f32,      // 4
+    pub brand_loyalty: f32,          // 4
+    pub consumption_propensity: f32, // 4
+    pub economic_confidence: f32,    // 4
+    pub relationship_index: u32,     // 4
+    pub random_state: u64,           // 8
     // serde has no impl for [u8; N] where N > 32; skip with an explicit default.
     #[serde(skip, default = "default_reserved_176")]
-    pub _reserved: [u8; 176],         // pad to 256
+    pub _reserved: [u8; 176], // pad to 256
 }
 
 const _: () = assert!(size_of::<HouseholdAgent>() <= 256);
 
 impl HouseholdAgent {
-    pub fn new(id: u64, region: u16, monthly_income: i32, monthly_expenses: i32, seed: u64) -> Self {
+    pub fn new(
+        id: u64,
+        region: u16,
+        monthly_income: i32,
+        monthly_expenses: i32,
+        seed: u64,
+    ) -> Self {
         Self {
             id,
             region,
@@ -135,31 +147,37 @@ impl HouseholdAgent {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[repr(C)]
 pub struct CompanyAgent {
-    pub id: u64,                   // 0..8
-    pub cash: i64,                 // 8..16
-    pub monthly_revenue: i64,      // 16..24
-    pub monthly_fixed_cost: i64,   // 24..32
-    pub inventory: i64,            // 32..40
-    pub credit_limit: i64,         // 40..48
-    pub credit_used: i64,          // 48..56
-    pub random_state: u64,         // 56..64
-    pub sector: u16,               // 64..66
-    pub region: u16,               // 66..68
-    pub employees: u32,            // 68..72
-    pub relationship_index: u32,   // 72..76
-    pub variable_cost_ratio: f32,  // 76..80
-    pub risk_profile: f32,         // 80..84
+    pub id: u64,                  // 0..8
+    pub cash: i64,                // 8..16
+    pub monthly_revenue: i64,     // 16..24
+    pub monthly_fixed_cost: i64,  // 24..32
+    pub inventory: i64,           // 32..40
+    pub credit_limit: i64,        // 40..48
+    pub credit_used: i64,         // 48..56
+    pub random_state: u64,        // 56..64
+    pub sector: u16,              // 64..66
+    pub region: u16,              // 66..68
+    pub employees: u32,           // 68..72
+    pub relationship_index: u32,  // 72..76
+    pub variable_cost_ratio: f32, // 76..80
+    pub risk_profile: f32,        // 80..84
     // serde has no impl for [u8; N] where N > 32; skip with an explicit default.
     #[serde(skip, default = "default_pad_4")]
-    pub _pad: [u8; 4],             // 84..88
+    pub _pad: [u8; 4], // 84..88
     #[serde(skip, default = "default_reserved_424")]
-    pub _reserved: [u8; 424],      // 88..512
+    pub _reserved: [u8; 424], // 88..512
 }
 
 const _: () = assert!(size_of::<CompanyAgent>() <= 512);
 
 impl CompanyAgent {
-    pub fn new(id: u64, sector: u16, region: u16, monthly_revenue: i64, monthly_fixed_cost: i64) -> Self {
+    pub fn new(
+        id: u64,
+        sector: u16,
+        region: u16,
+        monthly_revenue: i64,
+        monthly_fixed_cost: i64,
+    ) -> Self {
         Self {
             id,
             sector,
@@ -188,13 +206,25 @@ pub struct AgentPool<T> {
 }
 
 impl<T> AgentPool<T> {
-    pub fn new() -> Self { Self { agents: Vec::new() } }
-    pub fn spawn(&mut self, agent: T) { self.agents.push(agent); }
-    pub fn get(&self, idx: usize) -> Option<&T> { self.agents.get(idx) }
-    pub fn get_mut(&mut self, idx: usize) -> Option<&mut T> { self.agents.get_mut(idx) }
-    pub fn count(&self) -> usize { self.agents.len() }
+    pub fn new() -> Self {
+        Self { agents: Vec::new() }
+    }
+    pub fn spawn(&mut self, agent: T) {
+        self.agents.push(agent);
+    }
+    pub fn get(&self, idx: usize) -> Option<&T> {
+        self.agents.get(idx)
+    }
+    pub fn get_mut(&mut self, idx: usize) -> Option<&mut T> {
+        self.agents.get_mut(idx)
+    }
+    pub fn count(&self) -> usize {
+        self.agents.len()
+    }
 }
 
 impl<T> Default for AgentPool<T> {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }

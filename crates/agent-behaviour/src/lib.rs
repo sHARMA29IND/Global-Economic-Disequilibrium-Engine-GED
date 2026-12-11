@@ -1,4 +1,4 @@
-use agent_core::{HouseholdAgent, CompanyAgent};
+use agent_core::{CompanyAgent, HouseholdAgent};
 use kernel::SimRng;
 
 /// Behaviour parameters for a single agent.
@@ -35,7 +35,11 @@ pub fn decide_purchase(
     baseline_price: f32,
     rng: &mut SimRng,
 ) -> bool {
-    let price_ratio = if baseline_price > 0.0 { price / baseline_price } else { 1.0 };
+    let price_ratio = if baseline_price > 0.0 {
+        price / baseline_price
+    } else {
+        1.0
+    };
     // Higher price sensitivity → more deterred by price above baseline
     let price_effect = 1.0 - agent.price_sensitivity * (price_ratio - 1.0).max(0.0) * 2.0;
     // Brand loyalty adds a base propensity to buy regardless of price
@@ -50,11 +54,7 @@ pub fn decide_purchase(
 
 /// Returns the production output fraction [0, 1] the company should target.
 /// Scales output by capacity utilisation signal.
-pub fn decide_production(
-    company: &CompanyAgent,
-    demand_signal: f32,
-    rng: &mut SimRng,
-) -> f32 {
+pub fn decide_production(company: &CompanyAgent, demand_signal: f32, rng: &mut SimRng) -> f32 {
     // Risk-averse companies produce less speculatively
     let risk_dampener = 1.0 - company.risk_profile * 0.3;
     // Noise ∈ [-0.05, 0.05]

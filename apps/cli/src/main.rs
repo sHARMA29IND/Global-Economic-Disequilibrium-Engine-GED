@@ -6,18 +6,24 @@ use agent_behaviour::decide_purchase;
 use agent_core::{AgentPool, CompanyAgent, HouseholdAgent};
 use clap::{Parser, Subcommand};
 use companies::{
-    compare_price_decision, discover_company_traps, simulate_operating_company, DecisionComparison,
-    OperatingCompanyConfig, OperatingCompanyReport, TrapDiscoveryReport,
+    compare_operating_company_decision, compare_price_decision, discover_company_traps,
+    simulate_operating_company, DecisionComparison, OperatingCompanyConfig, OperatingCompanyReport,
+    OperatingDecisionComparison, TrapDiscoveryReport,
 };
 use households::{validate_india_hces_2023_24, HouseholdState, IndiaHcesValidationReport};
 use industry::{simulate as simulate_industry, SimulationConfig as IndustryConfig};
 use kernel::{SimClock, SimRng, TimeResolution};
 use markets::{Bid, GoodsMarket, Offer};
+use reality::{Outcome, Prediction, PredictionArchive};
 use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
 use std::time::Instant;
 use transactions::{
     settle_payroll_between, settle_purchase_between, settle_supplier_payment_between, Transaction,
 };
+
+mod server;
 
 #[derive(Parser)]
 #[command(name = "ers", about = "Economic Reality Simulator CLI")]
@@ -77,10 +83,20 @@ enum Commands {
         #[command(subcommand)]
         sub: IndustryCommands,
     },
+    /// Archive predictions and compare model versions against independent outcomes
+    Reality {
+        #[command(subcommand)]
+        sub: RealityCommands,
+    },
     /// Benchmark agent throughput
     Benchmark {
         #[arg(long, default_value_t = 100_000)]
         agents: u64,
+    },
+    /// Start the local-only company simulation dashboard
+    Serve {
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
     },
 }
 
@@ -114,6 +130,27 @@ enum TrapCommands {
 
 #[derive(Subcommand)]
 enum CompanyCommands {
+    /// Compare a proposed price decision using paired operating-company Monte Carlo runs
+    Compare {
+        #[arg(long, default_value_t = 36)]
+        months: u32,
+        #[arg(long, default_value_t = 250)]
+        runs: u32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long, default_value_t = 10.0, allow_negative_numbers = true)]
+        price_change_percent: f64,
+        #[arg(long, default_value_t = 1.0)]
+        demand_elasticity: f64,
+        #[arg(long)]
+        demand_shock_start_month: Option<u32>,
+        #[arg(long, default_value_t = -30.0, allow_negative_numbers = true)]
+        demand_shock_percent: f64,
+        #[arg(long)]
+        supplier_cost_shock_start_month: Option<u32>,
+        #[arg(long, default_value_t = 30.0, allow_negative_numbers = true)]
+        supplier_cost_shock_percent: f64,
+    },
     /// Run a multi-year operating-company scenario
     Simulate {
         #[arg(long, default_value_t = 36)]
@@ -162,6 +199,151 @@ enum IndustryCommands {
         #[arg(long, default_value_t = 1.0)]
         price_elasticity: f64,
     },
+    /// Run an illustrative multi-company supply-chain shock scenario
+    NetworkDemo {
+        #[arg(long, default_value_t = 12)]
+        months: u32,
+        #[arg(long)]
+        shock_start_month: Option<u32>,
+        #[arg(long, default_value = "agriculture")]
+        shock_sector: String,
+        #[arg(long, default_value_t = -40.0, allow_negative_numbers = true)]
+        shock_percent: f64,
+    },
+    /// Run a scenario across the NSE/BSE listed-equity universe using actual EOD quotes
+    ListedMarket {
+        #[arg(long)]
+        universe: PathBuf,
+        #[arg(long)]
+        quotes: PathBuf,
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        shock_percent: f64,
+        #[arg(
+            long,
+            default_value = "outputs/simulation-runs/listed-market-scenario.json"
+        )]
+        output: PathBuf,
+    },
+    /// Apply a final-demand shock through MoSPI's actual India Supply and Use Table network
+    IndiaSutShock {
+        #[arg(long)]
+        coefficients: PathBuf,
+        #[arg(long)]
+        industry_output: PathBuf,
+        /// Exact industry label from the MoSPI table.
+        #[arg(long)]
+        industry: String,
+        #[arg(long, default_value_t = -10.0, allow_negative_numbers = true)]
+        shock_percent: f64,
+        #[arg(long, default_value = "outputs/simulation-runs/india-sut-shock.json")]
+        output: PathBuf,
+    },
+    /// Stress listed-company statements, exchange prices, and the official SUT network together
+    IndiaListedEconomy {
+        #[arg(long)]
+        universe: PathBuf,
+        #[arg(long)]
+        quotes: PathBuf,
+        #[arg(long)]
+        financials: PathBuf,
+        /// Optional 2007-present annual revenue and PBT history panel.
+        #[arg(long)]
+        historical_financials: Option<PathBuf>,
+        /// Optional structured public NSE order/contract disclosure panel.
+        #[arg(long)]
+        contract_disclosures: Option<PathBuf>,
+        /// Optional exact-match listed-to-listed public contract graph.
+        #[arg(long)]
+        contract_network: Option<PathBuf>,
+        /// Optional observed NSE company-industry labels from public filings.
+        #[arg(long)]
+        industry_classifications: Option<PathBuf>,
+        /// Targeted demand shock to a listed contract buyer, such as ADANIGREEN.
+        #[arg(long)]
+        contract_network_buyer_symbol: Option<String>,
+        /// Buyer demand shock applied to disclosed order flows only.
+        #[arg(long, default_value_t = -20.0, allow_negative_numbers = true)]
+        contract_network_buyer_demand_change_percent: f64,
+        #[arg(long)]
+        coefficients: PathBuf,
+        #[arg(long)]
+        industry_output: PathBuf,
+        #[arg(long)]
+        industry: String,
+        #[arg(long, default_value_t = -10.0, allow_negative_numbers = true)]
+        industry_final_demand_change_percent: f64,
+        #[arg(long, default_value_t = -10.0, allow_negative_numbers = true)]
+        company_revenue_change_percent: f64,
+        #[arg(long, default_value_t = 10.0, allow_negative_numbers = true)]
+        company_cost_change_percent: f64,
+        /// Caller-selected share of disclosed order execution flow used as revenue.
+        #[arg(long, default_value_t = 0.0)]
+        public_order_conversion_percent: f64,
+        #[arg(long, default_value_t = -10.0, allow_negative_numbers = true)]
+        listed_equity_price_change_percent: f64,
+        #[arg(
+            long,
+            default_value = "outputs/simulation-runs/india-listed-economy.json"
+        )]
+        output: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum RealityCommands {
+    RecordPrediction {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        period: String,
+        #[arg(long)]
+        model_version: String,
+        #[arg(long)]
+        predicted: f64,
+        #[arg(long)]
+        interval_lower: Option<f64>,
+        #[arg(long)]
+        interval_upper: Option<f64>,
+    },
+    RecordOutcome {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        period: String,
+        #[arg(long)]
+        actual: f64,
+        #[arg(long)]
+        source: String,
+        /// Mark only independently measured holdout outcomes eligible for scoring.
+        #[arg(long, default_value_t = false)]
+        independent: bool,
+    },
+    Evaluate {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        model_version: String,
+    },
+    Calibrate {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        model_version: String,
+    },
+    Promote {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long)]
+        incumbent: String,
+        #[arg(long, default_value_t = 10)]
+        minimum_paired_observations: usize,
+    },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -198,6 +380,33 @@ fn main() -> Result<(), Box<dyn Error>> {
             print_comparison(&report);
         }
         Commands::Company { sub } => match sub {
+            CompanyCommands::Compare {
+                months,
+                runs,
+                seed,
+                price_change_percent,
+                demand_elasticity,
+                demand_shock_start_month,
+                demand_shock_percent,
+                supplier_cost_shock_start_month,
+                supplier_cost_shock_percent,
+            } => {
+                let report = compare_operating_company_decision(
+                    OperatingCompanyConfig {
+                        months,
+                        seed,
+                        demand_elasticity,
+                        demand_shock_start_month,
+                        demand_shock_percent,
+                        supplier_cost_shock_start_month,
+                        supplier_cost_shock_percent,
+                        ..OperatingCompanyConfig::default()
+                    },
+                    runs,
+                    price_change_percent,
+                )?;
+                print_operating_comparison(&report);
+            }
             CompanyCommands::Simulate {
                 months,
                 seed,
@@ -277,10 +486,296 @@ fn main() -> Result<(), Box<dyn Error>> {
                 })?;
                 print_industry_report(&report);
             }
+            IndustryCommands::NetworkDemo {
+                months,
+                shock_start_month,
+                shock_sector,
+                shock_percent,
+            } => {
+                let sector = match shock_sector.as_str() {
+                    "agriculture" => "agriculture",
+                    "processing" => "processing",
+                    "retail" => "retail",
+                    _ => {
+                        return Err(simulation_error(
+                            "shock sector must be agriculture, processing, or retail",
+                        ))
+                    }
+                };
+                let shock = shock_start_month.map(|start_month| industry::network::SectorShock {
+                    start_month,
+                    sector,
+                    capacity_change_percent: shock_percent,
+                });
+                let config = industry::network::india_staple_chain_demo(months, shock);
+                let report = industry::network::simulate_network(&config)?;
+                print_industry_network_report(&config, &report);
+            }
+            IndustryCommands::ListedMarket {
+                universe,
+                quotes,
+                shock_percent,
+                output,
+            } => {
+                let market = economic_data::load_listed_market_data(&universe, &quotes)?;
+                let report = industry::listed_market::simulate_listed_market(
+                    &market,
+                    industry::listed_market::ListedMarketScenario {
+                        uniform_price_shock_percent: shock_percent,
+                    },
+                )?;
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&output, serde_json::to_vec_pretty(&report)?)?;
+                println!(
+                    "Listed-market scenario for {}: securities={}, quote observations={}, no-quote listings={}, turnover=₹{:.2} crore, weighted actual return={}, weighted scenario return={}, shock={:.2}%",
+                    report.snapshot_date,
+                    report.listed_security_count,
+                    report.quote_observation_count,
+                    report.securities_without_quote_on_snapshot_date,
+                    report.total_observed_turnover_paise as f64 / 100.0 / 10_000_000.0,
+                    report.turnover_weighted_actual_return_percent.map_or_else(|| "unavailable".into(), |v| format!("{v:.3}%")),
+                    report.turnover_weighted_scenario_return_percent.map_or_else(|| "unavailable".into(), |v| format!("{v:.3}%")),
+                    report.shock_percent,
+                );
+                println!("Per-security scenario output: {}", output.display());
+            }
+            IndustryCommands::IndiaSutShock {
+                coefficients,
+                industry_output,
+                industry,
+                shock_percent,
+                output,
+            } => {
+                let table =
+                    economic_data::load_india_supply_use_table(coefficients, industry_output)?;
+                let report = industry::io::simulate_input_output_shock(
+                    &table,
+                    industry::io::InputOutputShock {
+                        industry,
+                        final_demand_change_percent: shock_percent,
+                    },
+                )?;
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&output, serde_json::to_vec_pretty(&report)?)?;
+                println!(
+                    "MoSPI {} input-output scenario: {} industries, {} coefficients used; final demand in {:?} changed {:+.1}%; total gross output change ₹{:.2} crore ({:+.3}%).",
+                    report.reference_year,
+                    report.industry_count,
+                    report.coefficients_used,
+                    report.shock_industry,
+                    report.final_demand_change_percent,
+                    report.total_output_change_crore,
+                    report.total_output_change_percent,
+                );
+                println!("Sector impacts: {}", output.display());
+            }
+            IndustryCommands::IndiaListedEconomy {
+                universe,
+                quotes,
+                financials,
+                historical_financials,
+                contract_disclosures,
+                contract_network,
+                industry_classifications,
+                contract_network_buyer_symbol,
+                contract_network_buyer_demand_change_percent,
+                coefficients,
+                industry_output,
+                industry,
+                industry_final_demand_change_percent,
+                company_revenue_change_percent,
+                company_cost_change_percent,
+                public_order_conversion_percent,
+                listed_equity_price_change_percent,
+                output,
+            } => {
+                let market = economic_data::load_listed_market_data(universe, quotes)?;
+                let company_panel = economic_data::load_listed_company_financials(financials)?;
+                let history_panel = historical_financials
+                    .map(economic_data::load_listed_company_annual_history)
+                    .transpose()?;
+                let contract_panel = contract_disclosures
+                    .map(economic_data::load_listed_company_contracts)
+                    .transpose()?;
+                let contract_network_panel = contract_network
+                    .map(economic_data::load_listed_company_contract_network)
+                    .transpose()?;
+                let industry_panel = industry_classifications
+                    .map(economic_data::load_listed_company_industries)
+                    .transpose()?;
+                let table =
+                    economic_data::load_india_supply_use_table(coefficients, industry_output)?;
+                let report = industry::listed_economy::simulate_listed_economy(
+                    &market,
+                    &company_panel,
+                    history_panel.as_ref(),
+                    contract_panel.as_ref(),
+                    contract_network_panel.as_ref(),
+                    industry_panel.as_ref(),
+                    &table,
+                    industry::listed_economy::ListedEconomyScenario {
+                        industry,
+                        industry_final_demand_change_percent,
+                        company_revenue_change_percent,
+                        company_cost_change_percent,
+                        public_order_conversion_percent,
+                        contract_network_buyer_symbol,
+                        contract_network_buyer_demand_change_percent,
+                        listed_equity_price_change_percent,
+                    },
+                )?;
+                if let Some(parent) = output.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&output, serde_json::to_vec_pretty(&report)?)?;
+                println!(
+                    "India economy stress run: SUT {} industries, listed securities {}, quotes {}, company filings {} (P&L-complete {}); sector output changed ₹{:.2} crore ({:+.3}%), listed-equity shock {:+.2}%, order conversion {:+.1}%, company panel output {}.",
+                    report.reference_year,
+                    report.listed_market.listed_security_count,
+                    report.listed_market.quote_observation_count,
+                    report.company_financials.company_record_count,
+                    report.company_financials.companies_with_full_pnl_scenario,
+                    report.industry_network.total_output_change_crore,
+                    report.industry_network.total_output_change_percent,
+                    report.listed_equity_price_change_percent,
+                    report.public_order_conversion_percent,
+                    output.display(),
+                );
+                println!(
+                    "Coverage: market securities without quote {}, company revenue {}, expenses {}, PBT {}; annual history {} company-periods, {} revenue-growth observations; public order disclosures {} with disclosed-value-crore={:?}. All reported values and source filing URLs are in the JSON output.",
+                    report.listed_market.securities_without_quote_on_snapshot_date,
+                    report.company_financials.revenue_record_count,
+                    report.company_financials.expense_record_count,
+                    report.company_financials.pbt_record_count,
+                    report.company_financials.historical_company_period_count,
+                    report.company_financials.historical_revenue_growth_observation_count,
+                    report.company_financials.public_order_disclosure_count,
+                    report.company_financials.disclosed_public_order_value_crore,
+                );
+                if let Some(network) = &report.listed_company_contract_network {
+                    println!(
+                        "Public contract graph: {} exact-match relationships, {} with cross-checked rupee values and stated durations; buyer shock {:?} gives direct supplier-revenue delta {:?} crore.",
+                        network.observed_exact_match_relationship_count,
+                        network.relationships_with_value_duration_and_non_related_party_status,
+                        network.shocked_buyer_symbol,
+                        network.direct_supplier_revenue_change_crore,
+                    );
+                }
+                println!(
+                    "Observed NSE industry labels: {} of {} company filings; {} industry groups reported in the JSON.",
+                    report.company_financials.industry_classified_company_count,
+                    report.company_financials.company_record_count,
+                    report.company_financials.industry_group_snapshots.len(),
+                );
+            }
+        },
+        Commands::Reality { sub } => match sub {
+            RealityCommands::RecordPrediction {
+                archive,
+                target,
+                period,
+                model_version,
+                predicted,
+                interval_lower,
+                interval_upper,
+            } => {
+                let mut archive_data = load_archive_or_new(&archive)?;
+                archive_data.record_prediction(Prediction {
+                    target,
+                    period,
+                    model_version,
+                    predicted,
+                    interval_lower,
+                    interval_upper,
+                })?;
+                archive_data.save(&archive)?;
+                println!("Prediction recorded in {}", archive.display());
+            }
+            RealityCommands::RecordOutcome {
+                archive,
+                target,
+                period,
+                actual,
+                source,
+                independent,
+            } => {
+                let mut archive_data = PredictionArchive::load(&archive)?;
+                archive_data.record_outcome(
+                    target,
+                    period,
+                    Outcome {
+                        actual,
+                        source,
+                        independent,
+                    },
+                )?;
+                archive_data.save(&archive)?;
+                println!("Outcome recorded in {}", archive.display());
+            }
+            RealityCommands::Evaluate {
+                archive,
+                model_version,
+            } => {
+                let archive_data = PredictionArchive::load(&archive)?;
+                let score = archive_data.score(&model_version)?;
+                println!(
+                    "Model {}: n={}, MAE={:.4}, RMSE={:.4}, interval coverage={}",
+                    model_version,
+                    score.observations,
+                    score.mae,
+                    score.rmse,
+                    score.interval_coverage.map_or_else(
+                        || "unavailable".to_owned(),
+                        |value| format!("{:.1}%", value * 100.0)
+                    )
+                );
+            }
+            RealityCommands::Calibrate {
+                archive,
+                model_version,
+            } => {
+                let archive_data = PredictionArchive::load(&archive)?;
+                let fit = archive_data.calibration(&model_version)?;
+                println!(
+                    "Model {} calibration from n={} independent outcomes: actual = {:.6} + {:.6} × predicted",
+                    model_version, fit.observations, fit.intercept, fit.slope
+                );
+            }
+            RealityCommands::Promote {
+                archive,
+                candidate,
+                incumbent,
+                minimum_paired_observations,
+            } => {
+                let mut archive_data = PredictionArchive::load(&archive)?;
+                let score = archive_data.promote_if_better(
+                    &candidate,
+                    &incumbent,
+                    minimum_paired_observations,
+                )?;
+                archive_data.save(&archive)?;
+                println!(
+                    "Promoted model {} with paired n={} and RMSE={:.4}",
+                    candidate, score.observations, score.rmse
+                );
+            }
         },
         Commands::Benchmark { agents } => cmd_benchmark(agents),
+        Commands::Serve { port } => server::run(port)?,
     }
     Ok(())
+}
+
+fn load_archive_or_new(path: &std::path::Path) -> Result<PredictionArchive, Box<dyn Error>> {
+    if path.exists() {
+        Ok(PredictionArchive::load(path)?)
+    } else {
+        Ok(PredictionArchive::default())
+    }
 }
 
 fn cmd_world_create(n: u64, seed: u64) {
@@ -745,6 +1240,62 @@ fn print_operating_company_report(report: &OperatingCompanyReport) {
     );
 }
 
+fn print_operating_comparison(report: &OperatingDecisionComparison) {
+    println!(
+        "Operating-company paired Monte Carlo: runs={}, months={}, seed={}",
+        report.runs, report.months, report.seed
+    );
+    println!(
+        "Alternative: price {:+.1}%; elasticity={:.2}. Strategies share opening customer cash and demand paths by seed.",
+        report.price_change_percent,
+        report.baseline_config.demand_elasticity
+    );
+    if report.baseline_config.demand_shock_start_month.is_some()
+        || report
+            .baseline_config
+            .supplier_cost_shock_start_month
+            .is_some()
+    {
+        println!(
+            "Shocks: demand start={:?} at {:+.1}%; supplier-cost start={:?} at {:+.1}%",
+            report.baseline_config.demand_shock_start_month,
+            report.baseline_config.demand_shock_percent,
+            report.baseline_config.supplier_cost_shock_start_month,
+            report.baseline_config.supplier_cost_shock_percent
+        );
+    }
+    print_operating_outcome("Baseline", &report.baseline);
+    print_operating_outcome("Alternative", &report.alternative);
+    println!(
+        "Paired profit delta: mean={:+.0}, p10={:+.0}, median={:+.0}, p90={:+.0} rupees; alternative higher in {:.1}% of runs",
+        report.average_profit_delta_rupees,
+        report.p10_profit_delta_rupees,
+        report.median_profit_delta_rupees,
+        report.p90_profit_delta_rupees,
+        report.probability_alternative_profit_is_higher * 100.0
+    );
+    println!(
+        "Failure-rate delta={:+.2} percentage points; average ending-cash delta={:+.0} rupees",
+        report.failure_rate_delta * 100.0,
+        report.average_ending_cash_delta_rupees
+    );
+}
+
+fn print_operating_outcome(label: &str, outcome: &companies::OperatingOutcomeSummary) {
+    println!(
+        "{label}: opening customer cash=₹{:.0}, mean profit=₹{:.0}, p10/median/p90 profit=₹{:.0}/₹{:.0}/₹{:.0}, average units sold={:.0}, ending cash=₹{:.0}, bank debt=₹{:.0}, failure rate={:.2}%",
+        outcome.average_customer_opening_cash_rupees,
+        outcome.average_net_profit_rupees,
+        outcome.p10_net_profit_rupees,
+        outcome.median_net_profit_rupees,
+        outcome.p90_net_profit_rupees,
+        outcome.average_units_sold,
+        outcome.average_ending_cash_rupees,
+        outcome.average_ending_bank_debt_rupees,
+        outcome.failure_rate * 100.0
+    );
+}
+
 fn print_trap_report(report: &TrapDiscoveryReport) {
     println!(
         "Automated trap search: {} scenarios ({}x{} grid), {} months",
@@ -876,6 +1427,42 @@ fn print_industry_report(report: &industry::SimulationReport) {
         },
         report.initial_cash_rupees,
         report.final_cash_rupees
+    );
+}
+
+fn print_industry_network_report(
+    config: &industry::network::NetworkConfig,
+    report: &industry::network::NetworkReport,
+) {
+    println!("ERS industry supply-network scenario");
+    println!(
+        "{} months, {} companies, {} supply relationships",
+        report.months,
+        config.firms.len(),
+        config.relationships.len()
+    );
+    println!("All relationship coefficients are labeled with evidence metadata; demo coefficients are assumptions.");
+    for firm in &config.firms {
+        let rows: Vec<_> = report
+            .firm_months
+            .iter()
+            .filter(|row| row.firm_id == firm.id)
+            .collect();
+        let total_output: f64 = rows.iter().map(|row| row.output_units).sum();
+        let unmet: f64 = rows.iter().map(|row| row.unmet_demand_units).sum();
+        let ending = rows.last();
+        println!("  {} [{}]: output={:.1} units, unmet_demand={:.1}, ending_cash=₹{:.0}, bank_debt=₹{:.0}, defaulted={}",
+            firm.name, firm.sector, total_output, unmet,
+            ending.map_or(0.0, |row| row.cash_end_rupees),
+            ending.map_or(0.0, |row| row.bank_debt_end_rupees),
+            report.defaults.contains(&firm.id));
+    }
+    println!(
+        "System: total output={:.1}, unmet final demand={:.1}, peak bank debt=₹{:.0}, defaults={}",
+        report.total_output_units,
+        report.total_unmet_final_demand_units,
+        report.peak_bank_debt_rupees,
+        report.defaults.len()
     );
 }
 

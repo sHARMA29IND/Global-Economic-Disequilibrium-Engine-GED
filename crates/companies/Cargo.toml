@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 agent-core = { path = "../agent-core" }
 accounting = { path = "../accounting" }
+economic-data = { path = "../economic-data" }
 kernel = { path = "../kernel" }
 transactions = { path = "../transactions" }
 serde = { workspace = true }

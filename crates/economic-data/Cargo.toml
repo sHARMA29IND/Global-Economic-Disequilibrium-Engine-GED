@@ -1,0 +1,9 @@
+[package]
+name = "economic-data"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+csv = "1"
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -39,10 +39,16 @@ pub struct ClearResult {
 }
 
 impl GoodsMarket {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-    pub fn add_offer(&mut self, offer: Offer) { self.offers.push(offer); }
-    pub fn add_bid(&mut self, bid: Bid) { self.bids.push(bid); }
+    pub fn add_offer(&mut self, offer: Offer) {
+        self.offers.push(offer);
+    }
+    pub fn add_bid(&mut self, bid: Bid) {
+        self.bids.push(bid);
+    }
 
     /// Price-priority matching. Sellers sorted ask ASC, buyers by max_price DESC.
     /// Match while ask <= max_price. Cleared price = midpoint.
@@ -64,7 +70,9 @@ impl GoodsMarket {
         while offer_idx < offers.len() && bid_idx < bids.len() {
             let ask = offers[offer_idx].ask_price;
             let max = bids[bid_idx].max_price;
-            if ask > max { break; }
+            if ask > max {
+                break;
+            }
 
             let cleared_price = (ask + max) / 2;
             let matched_qty = offer_qty[offer_idx].min(bid_qty[bid_idx]);
@@ -80,8 +88,12 @@ impl GoodsMarket {
             offer_qty[offer_idx] -= matched_qty;
             bid_qty[bid_idx] -= matched_qty;
 
-            if offer_qty[offer_idx] == 0 { offer_idx += 1; }
-            if bid_qty[bid_idx] == 0 { bid_idx += 1; }
+            if offer_qty[offer_idx] == 0 {
+                offer_idx += 1;
+            }
+            if bid_qty[bid_idx] == 0 {
+                bid_idx += 1;
+            }
         }
 
         // Collect remaining offers (from offer_idx onwards, plus any partially filled)
@@ -102,7 +114,11 @@ impl GoodsMarket {
             }
         }
 
-        ClearResult { trades, remaining_offers, remaining_bids }
+        ClearResult {
+            trades,
+            remaining_offers,
+            remaining_bids,
+        }
     }
 }
 
@@ -114,8 +130,18 @@ mod tests {
     #[test]
     fn full_clear() {
         let mut market = GoodsMarket::new();
-        market.add_offer(Offer { seller_id: 1, good_id: 1, quantity: 10, ask_price: 100 });
-        market.add_bid(Bid { buyer_id: 2, good_id: 1, quantity: 10, max_price: 120 });
+        market.add_offer(Offer {
+            seller_id: 1,
+            good_id: 1,
+            quantity: 10,
+            ask_price: 100,
+        });
+        market.add_bid(Bid {
+            buyer_id: 2,
+            good_id: 1,
+            quantity: 10,
+            max_price: 120,
+        });
         let mut rng = SimRng::new(1);
         let result = market.clear(&mut rng);
         assert_eq!(result.trades.len(), 1);
@@ -128,8 +154,18 @@ mod tests {
     #[test]
     fn partial_clear() {
         let mut market = GoodsMarket::new();
-        market.add_offer(Offer { seller_id: 1, good_id: 1, quantity: 10, ask_price: 100 });
-        market.add_bid(Bid { buyer_id: 2, good_id: 1, quantity: 4, max_price: 150 });
+        market.add_offer(Offer {
+            seller_id: 1,
+            good_id: 1,
+            quantity: 10,
+            ask_price: 100,
+        });
+        market.add_bid(Bid {
+            buyer_id: 2,
+            good_id: 1,
+            quantity: 4,
+            max_price: 150,
+        });
         let mut rng = SimRng::new(1);
         let result = market.clear(&mut rng);
         assert_eq!(result.trades[0].quantity, 4);
@@ -139,8 +175,18 @@ mod tests {
     #[test]
     fn no_match() {
         let mut market = GoodsMarket::new();
-        market.add_offer(Offer { seller_id: 1, good_id: 1, quantity: 5, ask_price: 200 });
-        market.add_bid(Bid { buyer_id: 2, good_id: 1, quantity: 5, max_price: 100 });
+        market.add_offer(Offer {
+            seller_id: 1,
+            good_id: 1,
+            quantity: 5,
+            ask_price: 200,
+        });
+        market.add_bid(Bid {
+            buyer_id: 2,
+            good_id: 1,
+            quantity: 5,
+            max_price: 100,
+        });
         let mut rng = SimRng::new(1);
         let result = market.clear(&mut rng);
         assert!(result.trades.is_empty());

@@ -1,8 +1,8 @@
 use rand::rngs::SmallRng;
-use rand::SeedableRng;
 use rand::RngCore;
-use std::collections::BinaryHeap;
+use rand::SeedableRng;
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 // --- SimRng ---
 
@@ -12,10 +12,16 @@ pub struct SimRng {
 
 impl SimRng {
     pub fn new(seed: u64) -> Self {
-        Self { inner: SmallRng::seed_from_u64(seed) }
+        Self {
+            inner: SmallRng::seed_from_u64(seed),
+        }
     }
-    pub fn next_u64(&mut self) -> u64 { self.inner.next_u64() }
-    pub fn next_f32(&mut self) -> f32 { (self.inner.next_u32() as f32) / (u32::MAX as f32) }
+    pub fn next_u64(&mut self) -> u64 {
+        self.inner.next_u64()
+    }
+    pub fn next_f32(&mut self) -> f32 {
+        (self.inner.next_u32() as f32) / (u32::MAX as f32)
+    }
 }
 
 // --- TimeResolution ---
@@ -40,13 +46,20 @@ pub struct SimClock {
 
 impl SimClock {
     pub fn new(resolution: TimeResolution) -> Self {
-        Self { current_tick: 0, resolution }
+        Self {
+            current_tick: 0,
+            resolution,
+        }
     }
-    pub fn tick(&self) -> u64 { self.current_tick }
+    pub fn tick(&self) -> u64 {
+        self.current_tick
+    }
     pub fn advance(&mut self, ticks: u64) {
         self.current_tick = self.current_tick.checked_add(ticks).expect("tick overflow");
     }
-    pub fn current_tick(&self) -> u64 { self.current_tick }
+    pub fn current_tick(&self) -> u64 {
+        self.current_tick
+    }
     pub fn to_date(&self) -> String {
         format!("tick:{}", self.current_tick)
     }
@@ -80,7 +93,8 @@ impl PartialOrd for ScheduledEvent {
 impl Ord for ScheduledEvent {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         // deterministic: sort by tick ASC, then agent_id ASC
-        self.tick.cmp(&other.tick)
+        self.tick
+            .cmp(&other.tick)
             .then(self.agent_id.cmp(&other.agent_id))
     }
 }
@@ -92,7 +106,11 @@ pub struct EventScheduler {
 }
 
 impl EventScheduler {
-    pub fn new() -> Self { Self { queue: BinaryHeap::new() } }
+    pub fn new() -> Self {
+        Self {
+            queue: BinaryHeap::new(),
+        }
+    }
     pub fn schedule(&mut self, event: ScheduledEvent) {
         self.queue.push(Reverse(event));
     }
@@ -102,12 +120,18 @@ impl EventScheduler {
     pub fn peek_tick(&self) -> Option<u64> {
         self.queue.peek().map(|Reverse(e)| e.tick)
     }
-    pub fn len(&self) -> usize { self.queue.len() }
-    pub fn is_empty(&self) -> bool { self.queue.is_empty() }
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
 }
 
 impl Default for EventScheduler {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // --- WorldSnapshot ---

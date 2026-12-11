@@ -8,8 +8,9 @@ use thiserror::Error;
 
 mod operating;
 pub use operating::{
-    simulate_operating_company, CompanyMonth, OperatingCompanyConfig, OperatingCompanyReport,
-    OperatingError,
+    compare_operating_company_decision, simulate_operating_company, CompanyMonth,
+    OperatingCompanyConfig, OperatingCompanyReport, OperatingDecisionComparison, OperatingError,
+    OperatingOutcomeSummary,
 };
 
 #[derive(Debug, Error)]

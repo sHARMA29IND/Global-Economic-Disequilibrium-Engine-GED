@@ -8,4 +8,6 @@ accounting = { path = "../accounting" }
 kernel = { path = "../kernel" }
 markets = { path = "../markets" }
 transactions = { path = "../transactions" }
+economic-data = { path = "../economic-data" }
+serde = { workspace = true }
 thiserror = { workspace = true }

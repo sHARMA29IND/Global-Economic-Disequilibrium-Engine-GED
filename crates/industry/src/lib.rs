@@ -5,6 +5,11 @@ use std::fmt;
 use thiserror::Error;
 use transactions::{settle_consumption_between, Transaction, TxError};
 
+pub mod io;
+pub mod listed_economy;
+pub mod listed_market;
+pub mod network;
+
 const RICE_GOOD_ID: u64 = 10;
 const WHEAT_GOOD_ID: u64 = 11;
 const FIRST_FIRM_ID: u64 = 1_000;
