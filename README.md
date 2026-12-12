@@ -4,6 +4,24 @@ A computational economic environment for simulating real-world decisions,
 discovering hidden risks, identifying opportunities, and measuring the
 difference between theoretical expectations and actual economic behaviour.
 
+## Core product direction
+
+ERS is a general-purpose, agent-based economic simulator. Its central model is
+the interaction of households, companies, markets, banks, government, and
+international trade through auditable transactions and shared economic
+constraints. India-specific data importers, sector tables, and stock-market
+calibration are empirical adapters that inform this model. Development
+priority is the closed, reproducible economy engine, with each added mechanism
+calibrated against independent observations before it is treated as reliable.
+The current kernel work makes its random stream restorable and economic event
+ordering explicit; see [Phase 6 status](docs/phase-6-status.md) for the separate
+empirical adapter's coverage and limits.
+
+Kernel RNG note: simulations now use a serialized SplitMix64 state so
+snapshots resume the same random stream across platforms. Seeded outputs from
+older builds that used `SmallRng` will differ and should be kept under their
+original model version.
+
 ## Quickstart
 
 ```bash
