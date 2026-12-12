@@ -4,6 +4,50 @@ This status maps directly to the user-supplied ERS Blueprint v1.0. Software
 features can be implemented locally; commercial and empirical acceptance gates
 need external evidence and are not inferred from a passing test suite.
 
+## Closeout audit — 12 December 2026
+
+The V0.6 prototype runs locally. `cargo check --workspace` succeeds without
+warnings after removing an unused dependency from the kernel. The staple
+market base run completed 12 months for rural/urban rice and wheat with market
+clearing, ledger, cash, and inventory checks passing. The listed-economy run
+completed against the local exchange, filing, contract, and MoSPI panels: 5,600
+securities, 7,427 quote observations, 2,373 company filings (2,321 with a full
+revenue/expense/PBT panel), and 67 SUT industries. A 20% Agriculture
+final-demand reduction changed modeled gross output by −₹399,503.35 crore
+(−0.694%) using 2023–24 coefficients.
+
+The current `data/` archive contains 4,293,989,966 logical bytes (about 4.00
+GiB), leaving 5,706,010,034 bytes under the requested 10,000,000,000-byte cap.
+No external drive is needed for the current collection. This is a local data
+inventory, not a redistribution or source-license determination.
+
+The annual-history scenario panel contains 8,703 company-period rows. For the
+latest selected filings, 27 companies have recent annual history in the
+five-year trend window, yielding 41 usable revenue-growth observations; their
+median growth is −1.575%. This is a small, uneven subset and must not be
+presented as representative of the listed universe. The earlier note below
+that the five-year window had no observations is superseded by this audit.
+
+The four-year market-factor fit is also available locally and includes USD/INR,
+trade-weighted currency, global equity/volatility/rate signals, Brent/WTI,
+gold, and World Bank energy, metals, minerals, and agriculture indices. On its
+latest chronological holdout, 7 of 12 index models beat both simple MAE
+baselines with 16 factors; the 17-factor variant with monthly INR NEER beat
+both for 5 of 12. NIFTY 50, NIFTY BANK, and SENSEX still fail those baselines.
+The holdout was inspected during feature development, so these scores are
+exploratory. There is no fitted news-category coefficient, no stock-level
+four-year OHLCV panel, and no point-in-time constituent-weight history. See
+`docs/india-market-calibration.md` for model metrics and provenance.
+
+The listed-company history archive and market-factor data are not a complete
+India-wide simulation dataset. Current-universe NSE history excludes delisted
+issuers and does not cover BSE-only issuer filings. The local NIFTY/SENSEX
+historical stock membership and price inputs needed for constituent-level
+backtesting are not present. Public structured contract disclosures currently
+produce 175 exact-name company links, only 34 with cross-checked INR value,
+execution duration, and non-related-party status. These facts support a sparse
+one-hop scenario sensitivity, not the full Phase 6 acceptance claim.
+
 | Phase | Blueprint acceptance | Current status |
 |---|---|---|
 | 4 — Commercial MVP | Web interface, account management, authorized company-data upload, reports, payment integration | A loopback-only local dashboard accepts a JSON scenario and returns a report. There is no account system, payment-provider integration, paid customer, repeat-purchase evidence, or contribution-margin evidence. Those business gates remain open. |
@@ -91,9 +135,10 @@ vintages, not combined accounting periods. The issuer-panel assumption of a
 10% revenue decrease and 10% expense increase moved the monthly PBT sum for
 the 2,321 complete statements from ₹159,255.07 crore to −₹56,281.89 crore.
 The panel combines filing periods and scopes; its sum is not a national-accounts
-total or a validated forecast. The historical statement archive currently has
-no annual observations within the five-year company-baseline trend window. The
-2023-24 and 2022-23 reports are
+total or a validated forecast. The latest joined annual-history panel has 27
+companies in their five-year baseline window and 41 usable revenue-growth
+observations; coverage remains too sparse to represent the issuer universe.
+The 2023-24 and 2022-23 reports are
 `outputs/simulation-runs/india-listed-economy-contract-network-classified-2026-12-11.json`
 and
 `outputs/simulation-runs/india-listed-economy-contract-network-classified-sut-2022-23-2026-12-11.json`.
